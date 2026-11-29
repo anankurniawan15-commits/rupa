@@ -37,3 +37,6 @@ Folder ini mengimplementasikan **6 fase CRISP-DM** untuk model AI Sortir Barang 
    GROQ_API_KEYS=kunci_groq_1,kunci_groq_2
    GEMINI_API_KEYS=kunci_gemini_1,kunci_gemini_2
    ```
+
+5. Link Dataset
+   https://we.tl/t-8auBktBxRhw75366
