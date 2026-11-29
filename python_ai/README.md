@@ -38,5 +38,4 @@ Folder ini mengimplementasikan **6 fase CRISP-DM** untuk model AI Sortir Barang 
    GEMINI_API_KEYS=kunci_gemini_1,kunci_gemini_2
    ```
 
-5. Link Dataset
-   https://we.tl/t-8auBktBxRhw75366
+5. Link Dataset https://drive.google.com/file/d/1uxPrY0X-I5PyGgIQWgpX26C0XiXwJf5j/view?usp=sharing
