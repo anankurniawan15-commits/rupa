@@ -1,6 +1,7 @@
 import 'server-only';
 /** Helper respons & validasi untuk route handler. Pesan galat ke klien selalu generik/berbahasa Indonesia. */
 import { NextResponse, type NextRequest } from 'next/server';
+import { unstable_rethrow } from 'next/navigation';
 import type { z } from 'zod';
 import { createRateLimiter } from '@/lib/rate-limit';
 
@@ -20,6 +21,8 @@ export const fail = (status: number, error: string, extra?: Record<string, unkno
  * ApiError diteruskan apa adanya (pesannya memang untuk klien).
  */
 export function handleError(tag: string, err: unknown, fallback = 'Terjadi kesalahan pada server.'): NextResponse {
+  // Sinyal internal Next.js (mis. bail-out prerender karena cookies) harus dilempar ulang, bukan dicatat sebagai galat.
+  unstable_rethrow(err);
   if (err instanceof ApiError) return fail(err.status, err.message);
   console.error(`[api:${tag}]`, err);
   return fail(500, fallback);
