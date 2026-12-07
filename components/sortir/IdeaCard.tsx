@@ -27,7 +27,7 @@ export function IdeaCard({ idea, n, open, onToggle, onSave }: { idea: SortirIdea
       <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start', paddingLeft: 0 }} onClick={onToggle} aria-expanded={open}>
         {open ? 'Sembunyikan langkah' : 'Lihat langkah-langkah'}
       </button>
-      {open ? <ol className="steps">{idea.steps.map((s) => <li key={s}>{s}</li>)}</ol> : null}
+      {open ? <ol className="steps">{idea.steps.map((s, i) => <li key={i}>{s}</li>)}</ol> : null}
       <div className="row gap-8 wrapf" style={{ marginTop: 'auto', paddingTop: 8, borderTop: '1px solid #E2E2E2' }}>
         {rel ? <Link className="btn btn-secondary btn-sm" href={productHref(rel.id)}>Contoh: {rel.title}</Link> : null}
         <button type="button" className="btn btn-ghost btn-sm" onClick={onSave}><Icon name="bookmark" size="s" />Simpan ide</button>

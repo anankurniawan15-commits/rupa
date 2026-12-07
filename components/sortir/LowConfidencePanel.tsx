@@ -1,6 +1,6 @@
 'use client';
 import { Icon } from '@/components/ui/Icon';
-import { LOW_PICKS } from '@/lib/ai/sortir-engine';
+import { MATERIAL_PICKS } from '@/lib/ai/sortir-engine';
 import { SourceVisual, type SourceVis } from './SourceVisual';
 import type { SortirMaterialCategory } from '@/types/ai';
 
@@ -49,14 +49,14 @@ export function LowConfidencePanel({
             <Icon name="warn" />
             <div>
               <b>Safety Gate — Perhatikan sebelum disentuh</b>
-              <ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+              <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
             </div>
           </div>
         ) : null}
         <div className="col gap-12">
           <h3 className="h4">Bantu kami: barang ini berbahan apa?</h3>
           <div className="chips">
-            {LOW_PICKS.map(([k, l]) => <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>)}
+            {MATERIAL_PICKS.map(([k, l]) => <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>)}
           </div>
         </div>
         {limitations.length ? (

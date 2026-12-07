@@ -3,6 +3,7 @@
  * serta helper aksi dan kategori material RUPA (8 kategori + unknown).
  */
 import { SORTIR_ACTIONS, SORTIR_LOW_CONFIDENCE, SORTIR_SCENARIOS } from '@/lib/data';
+import { validateImageDataUrl } from './sortir-schema';
 import type { ActionKey, ScenarioKey, SortirMaterialCategory, SortirOutcome, SortirScenario, SortirSource } from '@/types/ai';
 
 export const LOW_CONFIDENCE = SORTIR_LOW_CONFIDENCE; // 60
@@ -72,8 +73,6 @@ export const MATERIAL_PICKS: [Exclude<SortirMaterialCategory, 'unknown'>, string
   ['Lainnya / Campuran', 'Lainnya / Campuran'],
 ];
 
-export const LOW_PICKS = MATERIAL_PICKS;
-export const UPLOAD_PICKS = MATERIAL_PICKS;
 export const SORTIR_STEPS = ['Unggah', 'Identifikasi', 'Langkah', 'Ide', 'Marketplace'];
 
 export const ACCEPTED_TYPES = [
@@ -123,11 +122,34 @@ function loadImageElement(srcUrl: string): Promise<HTMLImageElement | null> {
   });
 }
 
+export const IMAGE_UNREADABLE_MSG = 'Foto ini tidak bisa dibaca oleh browser. Coba simpan ulang sebagai JPG atau PNG.';
+
+/**
+ * Seperti `compressImageToDataUrl`, tetapi menyertakan alasan bila foto tidak bisa dipakai:
+ * tidak terbaca browser, atau (pada jalur cadangan tanpa kompresi) melebihi batas 4 MB / format
+ * yang diterima server. Pesannya sama dengan validasi server supaya pengguna tidak disesatkan.
+ */
+export async function compressImageForUpload(
+  file: File,
+  maxDim = 1280,
+  quality = 0.82,
+): Promise<{ dataUrl: string; error: string }> {
+  const dataUrl = await compressImageToDataUrlRaw(file, maxDim, quality);
+  if (!dataUrl) return { dataUrl: '', error: IMAGE_UNREADABLE_MSG };
+  const err = validateImageDataUrl(dataUrl);
+  return err ? { dataUrl: '', error: err } : { dataUrl, error: '' };
+}
+
 /**
  * Mengubah dan mengecilkan gambar apa pun yang bisa dirender browser (termasuk AVIF, JFIF, WebP, PNG)
  * menjadi data URL JPEG (maks. 1280px) agar konsisten diterima oleh Vision API.
+ * Mengembalikan '' bila foto tidak terbaca atau melebihi batas ukuran server.
  */
 export async function compressImageToDataUrl(file: File, maxDim = 1280, quality = 0.82): Promise<string> {
+  return (await compressImageForUpload(file, maxDim, quality)).dataUrl;
+}
+
+async function compressImageToDataUrlRaw(file: File, maxDim: number, quality: number): Promise<string> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return '';
 
   const drawToJpeg = (source: CanvasImageSource, width: number, height: number): string => {
@@ -183,5 +205,6 @@ export async function compressImageToDataUrl(file: File, maxDim = 1280, quality 
     const out = drawToJpeg(img, img.naturalWidth, img.naturalHeight);
     if (out) return out;
   }
-  return /^data:image\/(jpeg|jpg|png|webp)/i.test(rawDataUrl) ? rawDataUrl : '';
+  // Jalur terakhir tanpa kompresi: hanya format yang diterima server; ukuran dicek pemanggil.
+  return rawDataUrl.replace(/^data:image\/jpg;/i, 'data:image/jpeg;');
 }

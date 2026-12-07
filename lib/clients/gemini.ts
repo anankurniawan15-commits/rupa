@@ -7,19 +7,28 @@ import {
   isTokenOrQuotaMessage,
   parseRetryAfterFromText,
   RotatingKeyPool,
+  type KeyErrorClassification,
 } from '@/lib/ai/key-rotation';
 import type { ChatOptions, GroqMessage } from './groq';
 
 /**
- * Klien Gemini Text server-side (`@google/genai`) dengan rotasi API Key otomatis (Round-Robin + Cooldown).
- * Memakai `gemini-4-hydrogen` untuk saran teks pengolahan barang, assistant, dan listing.
- * Pengenalan gambar tidak memakai Gemini Vision, melainkan Computer Vision jurnal internasional.
+ * Klien Gemini server-side (`@google/genai`) dengan rotasi API Key otomatis (Round-Robin + Cooldown).
+ * Dipakai untuk teks (assistant, listing) dan Gemini Vision (cadangan AI Sortir bila Groq gagal).
+ * Model default disamakan dengan `.env.example` (GEMINI_TEXT_MODEL / GEMINI_VISION_MODEL).
  */
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_TIMEOUT_MS = 12_000;
+const DEFAULT_TEMPERATURE = 0.3;
+const DEFAULT_MAX_TOKENS = 512;
+/** Model Gemini "thinking" menghitung token berpikir di maxOutputTokens; beri ruang agar jawaban tidak kosong. */
+const THINKING_TOKEN_HEADROOM = 1_024;
+/** Key berikutnya hanya dicoba bila sisa waktu masih ≥ ini. */
+const MIN_RETRY_BUDGET_MS = 2_000;
+const MIN_FIRST_CALL_MS = 500;
 
 export class GeminiClientError extends Error {
   constructor(
-    public readonly kind: 'config' | 'http' | 'format',
+    public readonly kind: 'config' | 'http' | 'format' | 'timeout' | 'budget',
     public readonly status?: number,
     public readonly retryAfterMs?: number,
     public readonly detail?: string,
@@ -33,14 +42,7 @@ const globalForGeminiPool = globalThis as typeof globalThis & { __rupaGeminiKeyP
 const geminiPool = (globalForGeminiPool.__rupaGeminiKeyPool ??= new RotatingKeyPool(60_000));
 
 function createClient(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  return new GoogleGenAI({ apiKey });
 }
 
 function extractErrorInfo(err: unknown): { status?: number; retryAfterMs?: number; detail?: string } {
@@ -84,12 +86,67 @@ function extractErrorInfo(err: unknown): { status?: number; retryAfterMs?: numbe
   };
 }
 
-function classifyGeminiError(err: unknown) {
-  if (err instanceof GeminiClientError && err.kind === 'http') {
-    return classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail);
+export function classifyGeminiError(err: unknown): KeyErrorClassification {
+  if (err instanceof GeminiClientError) {
+    if (err.kind === 'http') return classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail);
+    // Timeout bukan salah key: boleh coba key lain bila waktu masih ada, tanpa cooldown.
+    if (err.kind === 'timeout') return { rotate: true, cooldownMs: 0, reason: 'timeout' };
+    if (err.kind === 'budget') return { rotate: false, cooldownMs: 0, reason: 'budget' };
+    return { rotate: false, cooldownMs: 0, reason: err.kind };
   }
   return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
 }
+
+type GenerateArgs = Parameters<GoogleGenAI['models']['generateContent']>[0];
+
+/**
+ * Satu panggilan generateContent per key dengan batas waktu (httpOptions.timeout + abortSignal),
+ * diputar ke key berikutnya selama sisa waktu masih cukup.
+ */
+async function generateWithRotation(
+  keys: string[],
+  request: Omit<GenerateArgs, 'config'> & { config: NonNullable<GenerateArgs['config']> },
+  timeoutMs: number,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  return executeWithKeyRotation(
+    keys,
+    geminiPool,
+    async (apiKey, idx) => {
+      const remaining = deadline - Date.now();
+      if ((idx > 0 && remaining < MIN_RETRY_BUDGET_MS) || remaining < MIN_FIRST_CALL_MS) {
+        throw new GeminiClientError('budget');
+      }
+      const ai = createClient(apiKey);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), remaining);
+      try {
+        const response = await ai.models.generateContent({
+          ...request,
+          config: { ...request.config, httpOptions: { timeout: remaining }, abortSignal: ctrl.signal },
+        });
+        const out = response.text?.trim();
+        if (!out) throw new GeminiClientError('format');
+        return out;
+      } catch (err) {
+        if (err instanceof GeminiClientError) throw err;
+        if (ctrl.signal.aborted || (err instanceof Error && /abort|timed? ?out/i.test(err.name + ' ' + err.message))) {
+          throw new GeminiClientError('timeout');
+        }
+        const info = extractErrorInfo(err);
+        throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    classifyGeminiError,
+  );
+}
+
+const generationConfig = (opts: ChatOptions, defaults: { temperature: number; maxTokens: number }) => ({
+  temperature: opts.temperature ?? defaults.temperature,
+  maxOutputTokens: (opts.maxTokens ?? defaults.maxTokens) + THINKING_TOKEN_HEADROOM,
+});
 
 export function getGeminiKeys(): string[] {
   return collectKeysFromEnv(process.env, 'GEMINI');
@@ -122,30 +179,18 @@ export const gemini = {
       .join('\n\n');
     const model = opts.model || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 
-    const text = await executeWithKeyRotation(
+    const text = await generateWithRotation(
       keys,
-      geminiPool,
-      async (apiKey) => {
-        const ai = createClient(apiKey);
-        try {
-          const response = await ai.models.generateContent({
-            model,
-            contents: contents || 'Halo',
-            config: {
-              ...(systemParts ? { systemInstruction: systemParts } : {}),
-              ...(opts.json ? { responseMimeType: 'application/json' } : {}),
-            },
-          });
-          const out = response.text?.trim();
-          if (!out) throw new GeminiClientError('format');
-          return out;
-        } catch (err) {
-          if (err instanceof GeminiClientError) throw err;
-          const info = extractErrorInfo(err);
-          throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
-        }
+      {
+        model,
+        contents: contents || 'Halo',
+        config: {
+          ...(systemParts ? { systemInstruction: systemParts } : {}),
+          ...(opts.json ? { responseMimeType: 'application/json' } : {}),
+          ...generationConfig(opts, { temperature: DEFAULT_TEMPERATURE, maxTokens: DEFAULT_MAX_TOKENS }),
+        },
       },
-      classifyGeminiError,
+      opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     );
     return { text, provider: 'Gemini', model };
   },
@@ -167,34 +212,22 @@ export const gemini = {
 
     const model = opts.model || process.env.GEMINI_VISION_MODEL?.trim() || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 
-    const text = await executeWithKeyRotation(
+    const text = await generateWithRotation(
       keys,
-      geminiPool,
-      async (apiKey) => {
-        const ai = createClient(apiKey);
-        try {
-          const response = await ai.models.generateContent({
-            model,
-            contents: {
-              parts: [
-                { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.data } },
-                { text: prompt },
-              ],
-            },
-            config: {
-              responseMimeType: 'application/json',
-            },
-          });
-          const out = response.text?.trim();
-          if (!out) throw new GeminiClientError('format');
-          return out;
-        } catch (err) {
-          if (err instanceof GeminiClientError) throw err;
-          const info = extractErrorInfo(err);
-          throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
-        }
+      {
+        model,
+        contents: {
+          parts: [
+            { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.data } },
+            { text: prompt },
+          ],
+        },
+        config: {
+          responseMimeType: 'application/json',
+          ...generationConfig(opts, { temperature: 0.2, maxTokens: 1_200 }),
+        },
       },
-      classifyGeminiError,
+      opts.timeoutMs ?? 14_000,
     );
     return { text, provider: 'Gemini', model };
   },

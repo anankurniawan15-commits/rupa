@@ -1,6 +1,6 @@
 'use client';
 import { Icon } from '@/components/ui/Icon';
-import { confidenceClass, LOW_PICKS } from '@/lib/ai/sortir-engine';
+import { confidenceClass, MATERIAL_PICKS } from '@/lib/ai/sortir-engine';
 import { SourceVisual, type SourceVis } from './SourceVisual';
 import type { SortirMaterialCategory, SortirScenario, SortirSource } from '@/types/ai';
 
@@ -33,7 +33,8 @@ export function SortirResult({
           ? 'Berdasarkan deskripsi teks, bukan foto.'
           : 'Analisis foto contoh (simulasi).';
 
-  const scoreValue = S.conf ?? (picked ? 100 : 65);
+  // Tanpa skor dari model: tampilkan label jujur, bukan angka karangan.
+  const scoreValue: number | null = picked ? 100 : S.conf;
   const detectedObjects = S.detectedObjects || [];
 
   return (
@@ -52,7 +53,7 @@ export function SortirResult({
                   ? `${S.visionProvider} Vision`
                   : `Perkiraan AI${isFallback ? ' · aturan' : ''}`}
             </span>
-            <span className="tag tag-data">Confidence {scoreValue}%</span>
+            <span className="tag tag-data">{scoreValue === null ? 'Tanpa skor keyakinan' : `Confidence ${scoreValue}%`}</span>
             {S.visionBackbone && !picked ? <span className="tag tag-est">{S.visionBackbone}</span> : null}
             {S.crispDmVersion ? <span className="tag tag-est">{S.crispDmVersion}</span> : null}
             {S.needsManualReview && !picked ? <span className="tag tag-warn">Perlu verifikasi manual</span> : null}
@@ -66,12 +67,16 @@ export function SortirResult({
             <b>
               {picked
                 ? `Ditetapkan olehmu · ${scoreValue}%`
-                : `${S.confLabel} · ${scoreValue}%`}
+                : scoreValue === null
+                  ? 'Tanpa skor keyakinan — periksa material secara manual'
+                  : `${S.confLabel} · ${scoreValue}%`}
             </b>
           </div>
-          <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scoreValue} aria-label="Tingkat confidence visual">
-            <span className={confidenceClass(scoreValue)} style={{ width: scoreValue + '%' }} />
-          </div>
+          {scoreValue !== null ? (
+            <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scoreValue} aria-label="Tingkat confidence visual">
+              <span className={confidenceClass(scoreValue)} style={{ width: scoreValue + '%' }} />
+            </div>
+          ) : null}
           <p className="fine">{picked ? 'Kamu menentukan materialnya sendiri secara manual (100%).' : S.confNote}</p>
         </div>
         <dl className="res-dl">
@@ -83,7 +88,7 @@ export function SortirResult({
               <dt>Objek teridentifikasi</dt>
               <dd>
                 <div className="chips" style={{ marginTop: 4 }}>
-                  {detectedObjects.map((obj) => <span key={obj} className="tag tag-est">{obj}</span>)}
+                  {detectedObjects.map((obj, i) => <span key={i} className="tag tag-est">{obj}</span>)}
                 </div>
               </dd>
             </div>
@@ -94,7 +99,7 @@ export function SortirResult({
               {S.cond.length === 1 ? (
                 S.cond[0]
               ) : (
-                <ul style={{ margin: 0, paddingLeft: 18 }}>{S.cond.map((c) => <li key={c}>{c}</li>)}</ul>
+                <ul style={{ margin: 0, paddingLeft: 18 }}>{S.cond.map((c, i) => <li key={i}>{c}</li>)}</ul>
               )}
             </dd>
           </div>
@@ -108,7 +113,7 @@ export function SortirResult({
         {S.warnings.length ? (
           <div className="warn-box" role="note">
             <Icon name="warn" />
-            <div><b>Safety Gate — Perhatikan sebelum digunakan</b><ul>{S.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>
+            <div><b>Safety Gate — Perhatikan sebelum digunakan</b><ul>{S.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>
           </div>
         ) : null}
         {S.limitations && S.limitations.length ? (
@@ -117,7 +122,7 @@ export function SortirResult({
             <div>
               <b>Batasan analisis:</b>
               <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                {S.limitations.map((lim) => <li key={lim}>{lim}</li>)}
+                {S.limitations.map((lim, i) => <li key={i}>{lim}</li>)}
               </ul>
             </div>
           </div>
@@ -127,7 +132,7 @@ export function SortirResult({
         {correcting ? (
           <div className="col gap-8">
             <h3 className="h4">Material yang benar:</h3>
-            <div className="chips">{LOW_PICKS.map(([k, l]) => <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>)}</div>
+            <div className="chips">{MATERIAL_PICKS.map(([k, l]) => <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>)}</div>
           </div>
         ) : null}
         <div className="row gap-8 wrapf">

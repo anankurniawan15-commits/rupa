@@ -21,7 +21,7 @@ export function RecommendationCard({ id, reasons, inCompare, onOpen }: { id: str
         <button type="button" className="linkbtn" style={{ fontWeight: 600 }} onClick={() => onOpen(p.id)}>{p.title}</button>
         <span><b>{rp(p.price)}</b> <span className="fine">· {s.name}, {s.city} · ★ {r1(p.rating)}</span></span>
         <ul className="why" aria-label="Kenapa cocok">
-          {reasons.map((r) => <li key={r}>{r}</li>)}
+          {reasons.map((r, i) => <li key={i}>{r}</li>)}
         </ul>
         <div className="rec-actions">
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => onOpen(p.id)}>Lihat Produk</button>

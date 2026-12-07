@@ -15,78 +15,139 @@ export const SORTIR_MATERIAL_CATEGORIES: Exclude<SortirMaterialCategory, 'unknow
   'Lainnya / Campuran',
 ];
 
+/** Batas foto setelah dikompres browser (byte hasil decode base64). */
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+/** Panjang data URL maksimum yang setara dengan MAX_IMAGE_BYTES. */
+export const MAX_IMAGE_DATA_URL_CHARS = 'data:image/jpeg;base64,'.length + Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
+export const IMAGE_TOO_LARGE_MSG = 'Ukuran foto terlalu besar (maksimal 4 MB setelah dikompres). Coba foto dengan resolusi lebih kecil atau simpan ulang sebagai JPG.';
+export const IMAGE_FORMAT_MSG = 'Format foto tidak didukung. Gunakan foto JPG, PNG, atau WebP.';
+const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** Perkiraan jumlah byte hasil decode base64 dari sebuah data URL. */
+export function decodedDataUrlBytes(dataUrl: string): number {
+  const comma = dataUrl.indexOf(',');
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+}
+
+/** '' bila data URL foto boleh dikirim ke Vision API; selain itu pesan galat berbahasa Indonesia. */
+export function validateImageDataUrl(dataUrl: string): string {
+  if (dataUrl.length > MAX_IMAGE_DATA_URL_CHARS) return IMAGE_TOO_LARGE_MSG;
+  if (!IMAGE_DATA_URL_RE.test(dataUrl)) return IMAGE_FORMAT_MSG;
+  if (decodedDataUrlBytes(dataUrl) > MAX_IMAGE_BYTES) return IMAGE_TOO_LARGE_MSG;
+  return '';
+}
+
 export const SortirRequestSchema = z
   .object({
-    imageDataUrl: z.string().max(4_500_000).optional(),
+    imageDataUrl: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim() ? v.trim() : undefined))
+      .superRefine((v, ctx) => {
+        if (!v) return;
+        const msg = validateImageDataUrl(v);
+        if (msg) ctx.addIssue({ code: 'custom', message: msg });
+      }),
     description: z.string().max(800).optional(),
   })
-  .refine((d) => Boolean(d.imageDataUrl?.trim() || d.description?.trim()), {
+  .refine((d) => Boolean(d.imageDataUrl || d.description?.trim()), {
     message: 'Masukkan foto atau deskripsi barang.',
   });
 
 export type SortirRequest = z.infer<typeof SortirRequestSchema>;
 
-export const SortirLlmRawSchema = z.object({
-  supported: z.boolean().optional().default(true),
-  item_name: z.string().max(120).optional().default('Barang bekas'),
-  material_category: z.string().max(80).optional().default('unknown'),
-  composition_estimate: z.string().max(300).optional().default('Belum dapat dipastikan.'),
-  detected_objects: z.array(z.string().max(120)).max(8).optional().default([]),
-  visible_conditions: z.array(z.string().max(220)).max(6).optional().default([]),
-  limitations: z.array(z.string().max(260)).max(6).optional().default([]),
-  recommended_action: z.string().max(320).optional().default('Periksa barang secara langsung sebelum digunakan.'),
-  confidence: z.number().min(0).max(100).nullable().optional(),
-  confidence_note: z.string().max(300).optional(),
-  warnings: z.array(z.string().max(260)).max(8).optional().default([]),
-  vision_provider: z.string().max(60).nullable().optional(),
-  vision_backbone: z.string().max(120).nullable().optional(),
-  needs_manual_review: z.boolean().optional(),
-  crisp_dm_version: z.string().max(40).optional(),
-  upcycle_ideas: z
-    .array(
-      z.object({
-        title: z.string().max(120).optional().default('Ide pemanfaatan'),
-        description: z.string().max(500).optional().default(''),
-      }),
+/** Ambang confidence Vision (VISION_CONFIDENCE_THRESHOLD, default 60). Di browser selalu default. */
+export function visionConfidenceThreshold(): number {
+  const raw = Number(typeof process !== 'undefined' ? process.env.VISION_CONFIDENCE_THRESHOLD : undefined);
+  return Number.isFinite(raw) && raw > 0 && raw <= 100 ? raw : 60;
+}
+
+/*
+ * Skema keluaran LLM bersifat LONGGAR: teks kepanjangan dipotong dan array dipangkas, bukan
+ * ditolak — satu string panjang tidak boleh membuang seluruh jawaban. Field yang tipenya salah
+ * jatuh ke nilai bawaan.
+ */
+const capStr = (max: number, fallback: string) =>
+  z.string().transform((v) => v.trim().slice(0, max)).catch(fallback);
+const optStr = (max: number) =>
+  z.string().transform((v) => v.trim().slice(0, max)).optional().catch(undefined);
+const capStrArr = (maxItems: number, maxLen: number) =>
+  z
+    .array(z.unknown())
+    .transform((a) =>
+      a
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.trim().slice(0, maxLen))
+        .filter(Boolean)
+        .slice(0, maxItems),
     )
-    .max(5)
+    .catch([]);
+
+export const SortirLlmRawSchema = z.object({
+  supported: z
+    .union([z.boolean(), z.string()])
+    .transform((v) => !(v === false || (typeof v === 'string' && v.trim().toLowerCase() === 'false')))
+    .catch(true),
+  item_name: capStr(120, 'Barang bekas'),
+  material_category: capStr(80, 'unknown'),
+  composition_estimate: capStr(300, 'Belum dapat dipastikan.'),
+  detected_objects: capStrArr(8, 120),
+  visible_conditions: capStrArr(6, 220),
+  limitations: capStrArr(6, 260),
+  confidence: z
+    .union([z.number(), z.string()])
+    .nullable()
     .optional()
-    .default([]),
-  marketplace_search_terms: z.array(z.string().max(60)).max(10).optional().default([]),
+    .transform((v) => {
+      const n = typeof v === 'string' ? Number.parseFloat(v) : v;
+      return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+    })
+    .catch(null),
+  confidence_note: optStr(300),
+  warnings: capStrArr(8, 260),
+  vision_provider: optStr(60),
+  vision_backbone: optStr(120),
+  needs_manual_review: z.boolean().optional().catch(undefined),
+  crisp_dm_version: optStr(40),
+  upcycle_ideas: z
+    .array(z.unknown())
+    .transform((a) =>
+      a
+        .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
+        .map((x) => ({
+          title: typeof x.title === 'string' && x.title.trim() ? x.title.trim().slice(0, 120) : 'Ide pemanfaatan',
+          description: typeof x.description === 'string' ? x.description.trim().slice(0, 500) : '',
+        }))
+        .slice(0, 5),
+    )
+    .catch([]),
+  marketplace_search_terms: capStrArr(10, 60),
 });
 
 export type SortirLlmRaw = z.infer<typeof SortirLlmRawSchema>;
-export type SortirLlmRawInput = z.input<typeof SortirLlmRawSchema>;
+export type SortirLlmRawInput = Partial<SortirLlmRaw>;
 
-export function extractJsonObject(rawText: string): unknown {
-  const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      try {
-        return JSON.parse(cleaned.slice(start, end + 1));
-      } catch {
-        return undefined;
-      }
-    }
-    return undefined;
-  }
-}
+/** Kata kunci per kategori, dicocokkan per kata utuh (supaya "karpet" ≠ PET, "bantal" ≠ ban). */
+const CATEGORY_WORDS: [Exclude<SortirMaterialCategory, 'unknown'>, RegExp][] = [
+  ['Tekstil', /\b(tekstil|kain|denim|jeans|katun|pakaian|baju)\b/],
+  ['Plastik', /\b(plastik|pet|hdpe|ldpe|pp|pvc|polipropilena|polietilena)\b/],
+  ['Kertas', /\b(kertas|kardus|karton)\b/],
+  ['Kaca', /\b(kaca|beling|gelas)\b/],
+  ['Logam', /\b(logam|kaleng|besi|aluminium|baja|seng|tembaga)\b/],
+  ['Kayu', /\b(kayu|bambu|rotan|triplek)\b/],
+  ['Karet', /\b(karet|ban)\b/],
+  ['Lainnya / Campuran', /\b(lain|lainnya|campuran|campur|mixed|komposit)\b/],
+];
 
 export function normalizeMaterialCategory(raw: string | undefined | null): SortirMaterialCategory {
   const v = (raw || '').trim().toLowerCase();
   if (!v || v === 'unknown' || v === 'tidak diketahui' || v.includes('belum diketahui')) return 'unknown';
-  if (v.includes('tekstil') || v.includes('kain') || v.includes('denim') || v.includes('katun') || v.includes('pakaian')) return 'Tekstil';
-  if (v.includes('plastik') || v.includes('pet') || v.includes('hdpe') || v.includes('pp')) return 'Plastik';
-  if (v.includes('kertas') || v.includes('kardus') || v.includes('karton')) return 'Kertas';
-  if (v.includes('kaca') || v.includes('beling') || v.includes('gelas')) return 'Kaca';
-  if (v.includes('logam') || v.includes('kaleng') || v.includes('besi') || v.includes('aluminium')) return 'Logam';
-  if (v.includes('kayu') || v.includes('bambu') || v.includes('rotan')) return 'Kayu';
-  if (v.includes('karet') || v.includes('ban')) return 'Karet';
-  if (v.includes('lain') || v.includes('campur')) return 'Lainnya / Campuran';
+  const exact = SORTIR_MATERIAL_CATEGORIES.find((c) => c.toLowerCase() === v);
+  if (exact) return exact;
+  // Kategori pertama yang kata utuhnya muncul (urutan sama dengan pencocokan lama).
+  for (const [cat, re] of CATEGORY_WORDS) if (re.test(v)) return cat;
   return 'unknown';
 }
 
@@ -279,16 +340,6 @@ export const MATERIAL_META: Record<Exclude<SortirMaterialCategory, 'unknown'>, M
   },
 };
 
-function inferActionKey(text: string, fallback: ActionKey): ActionKey {
-  const t = text.toLowerCase();
-  if (/perbaiki|lem|tambal|jahit ulang kerusakan|pakai ulang|bersihkan/.test(t)) return 'repair';
-  if (/kreator|pengrajin/.test(t)) return 'creator';
-  if (/jual|tawarkan/.test(t)) return 'sell';
-  if (/daur ulang|bank sampah|setor|pilah|titik pengumpulan/.test(t)) return 'recycle';
-  if (/upcycle|buat|jahit|potong|diy|jadikan/.test(t)) return 'diy';
-  return fallback;
-}
-
 function findMatchingProducts(mat: MaterialKey | null): string[] {
   if (!mat) return [];
   const targets: MaterialKey[] = mat === 'denim' || mat === 'kain' ? ['denim', 'kain'] : [mat];
@@ -371,17 +422,15 @@ export function buildScenarioFromLlm(
     return { category: 'unknown', scenario: null, low: true };
   }
   const meta = MATERIAL_META[category];
-  const rec = inferActionKey(raw.recommended_action || '', meta.rec);
-  const actions: Record<ActionKey, [string, string]> = {
-    diy: [rec === 'diy' ? 'rec' : meta.actions.diy[0] === 'caution' ? 'caution' : '', meta.actions.diy[1]],
-    repair: [rec === 'repair' ? 'rec' : '', meta.actions.repair[1]],
-    sell: [rec === 'sell' ? 'rec' : '', meta.actions.sell[1]],
-    creator: [rec === 'creator' ? 'rec' : '', meta.actions.creator[1]],
-    recycle: [rec === 'recycle' ? 'rec' : '', meta.actions.recycle[1]],
-  };
-  if (raw.recommended_action && actions[rec]) {
-    actions[rec] = ['rec', raw.recommended_action];
-  }
+  // Langkah yang disarankan selalu dari tabel bawaan material (bukan ditebak dari teks LLM);
+  // catatan "perlu verifikasi manual" masuk ke confNote/limitations, bukan ke kartu aksi.
+  const rec = meta.rec;
+  const actions = Object.fromEntries(
+    (Object.keys(meta.actions) as ActionKey[]).map((k) => [
+      k,
+      [k === rec ? 'rec' : meta.actions[k][0] === 'caution' ? 'caution' : '', meta.actions[k][1]],
+    ]),
+  ) as Record<ActionKey, [string, string]>;
 
   const combinedEvidence = [
     evidenceText,
@@ -389,7 +438,6 @@ export function buildScenarioFromLlm(
     raw.composition_estimate,
     ...(raw.detected_objects || []),
     ...(raw.visible_conditions || []),
-    raw.recommended_action,
   ].join(' ');
   const ruleWarnings = safetyWarnings(combinedEvidence);
   const warnings = Array.from(new Set([...meta.defaultWarnings, ...ruleWarnings, ...(raw.warnings || [])]));
@@ -415,17 +463,18 @@ export function buildScenarioFromLlm(
   const computedConf = hasVisionConfidence
     ? Math.max(0, Math.min(100, Math.round(raw.confidence!)))
     : computeTextPredictionConfidence(combinedEvidence, category);
+  const threshold = visionConfidenceThreshold();
   const needsManualReview =
     typeof raw.needs_manual_review === 'boolean'
       ? raw.needs_manual_review
-      : computedConf < 60 || category === 'Lainnya / Campuran';
+      : computedConf < threshold || category === 'Lainnya / Campuran';
 
   const confLabel =
     computedConf >= 80
       ? hasVisionConfidence
         ? 'Tinggi (estimasi visual)'
         : 'Akurasi tinggi (kecocokan teks)'
-      : computedConf >= 60
+      : computedConf >= threshold
         ? hasVisionConfidence
           ? 'Sedang (estimasi visual)'
           : 'Akurasi sedang (kecocokan teks)'
@@ -443,7 +492,7 @@ export function buildScenarioFromLlm(
     item: raw.item_name || 'barang ini',
     cat: category,
     catLabel: `${category} — ${raw.item_name || 'perkiraan material'}`,
-    sub: raw.recommended_action || meta.reuse,
+    sub: meta.reuse,
     comp: raw.composition_estimate || 'Perkiraan visual; tidak dapat memastikan komposisi kimia tanpa pengujian.',
     cond: conditions,
     reuse: meta.reuse,
@@ -505,7 +554,6 @@ export function applyManualMaterialSelection(
         sameCategory && existing?.limitations?.length
           ? existing.limitations
           : ['Material ditentukan manual oleh pengguna; pemeriksaan fisik tetap diperlukan untuk keamanan dan kualitas.'],
-      recommended_action: meta.actions[meta.rec][1],
       upcycle_ideas: meta.defaultIdeas,
       marketplace_search_terms: meta.tags,
     },

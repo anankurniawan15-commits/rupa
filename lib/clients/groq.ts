@@ -4,15 +4,16 @@ import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
   executeWithKeyRotation,
-  isTokenOrQuotaMessage,
+  isQuotaClassification,
+  parseDurationMs,
   parseRetryAfterFromText,
   RotatingKeyPool,
+  type KeyErrorClassification,
 } from '@/lib/ai/key-rotation';
 
 /**
- * Client Groq Text (API kompatibel OpenAI) dengan rotasi API Key otomatis (Round-Robin + Cooldown).
- * Hanya dipakai di server (`server-only`) untuk pembuatan teks saran, assistant, dan listing.
- * Analisis gambar tidak memakai Groq Vision, melainkan model Computer Vision jurnal internasional.
+ * Client Groq (API kompatibel OpenAI) dengan rotasi API Key otomatis (Round-Robin + Cooldown).
+ * Hanya dipakai di server (`server-only`): teks (assistant, listing) dan Groq Vision (AI Sortir).
  */
 export interface GroqMessage {
   role: 'system' | 'user' | 'assistant';
@@ -28,9 +29,18 @@ export interface ChatOptions {
   timeoutMs?: number;
   /** Model override (opsional). */
   model?: string;
+  /**
+   * Dipakai router teks (`text-router.ts`): validasi balasan di dalam loop provider. Melempar →
+   * balasan dianggap gagal dan provider berikutnya dicoba. Tidak dikirim ke API.
+   */
+  validate?: (text: string) => void;
 }
 
-export type GroqErrorKind = 'config' | 'http' | 'timeout' | 'network' | 'format';
+/**
+ * `budget`: sisa waktu permintaan habis sebelum key berikutnya sempat dicoba (bukan salah key,
+ * jadi tidak memicu cooldown maupun rotasi).
+ */
+export type GroqErrorKind = 'config' | 'http' | 'timeout' | 'network' | 'format' | 'budget';
 
 /** Galat Groq tanpa isi rahasia, supaya aman dicatat di log server & dipakai rotasi. */
 export class GroqError extends Error {
@@ -53,7 +63,8 @@ const isGroqEndpoint = () => getBaseUrl().includes('api.groq.com');
 // llama-3.3-70b-versatile dimatikan Groq 16 Agustus 2026; ini pengganti yang direkomendasikan.
 const DEFAULT_CHAT_MODEL = 'openai/gpt-oss-120b';
 const FALLBACK_CHAT_MODEL = 'llama-3.3-70b-versatile';
-const DEFAULT_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+// Disamakan dengan GROQ_VISION_MODEL di .env.example; model cadangan dicoba bila model ini 404/decommissioned.
+const DEFAULT_VISION_MODEL = 'qwen/qwen3.8-27b';
 const FALLBACK_VISION_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
@@ -88,6 +99,8 @@ const isReasoningModel = (model: string) => model.startsWith('openai/gpt-oss');
 const DEFAULT_TEMPERATURE = 0.3;
 const RETRY_DELAY_MS = 350;
 const MIN_RETRY_BUDGET_MS = 2_000;
+/** Panggilan pertama tetap dijalankan selama sisa waktu ≥ ini (dan tidak melewati tenggat). */
+const MIN_FIRST_CALL_MS = 500;
 const MAX_RETRY_WAIT_MS = 1_800;
 
 const CompletionSchema = z.object({
@@ -96,26 +109,25 @@ const CompletionSchema = z.object({
 
 const isTransient = (e: unknown): e is GroqError =>
   e instanceof GroqError && e.kind === 'http' && (e.status === 429 || (e.status ?? 0) >= 500);
+/** Hanya 404 atau kode model_not_found/model_decommissioned yang berarti "coba model lain". */
 const isUnsupportedModelError = (e: unknown): e is GroqError =>
-  e instanceof GroqError && e.kind === 'http' && (e.status === 400 || e.status === 404);
+  e instanceof GroqError &&
+  e.kind === 'http' &&
+  (e.status === 404 || /model_not_found|model_decommissioned/i.test(e.detail || ''));
+/** JSON mode ditolak (mis. `json_validate_failed`) → satu kali coba ulang tanpa response_format. */
+const isJsonModeError = (e: unknown): e is GroqError =>
+  e instanceof GroqError && e.kind === 'http' && e.status === 400 && /json_validate_failed|response_format/i.test(e.detail || '');
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const globalForGroqPool = globalThis as typeof globalThis & { __rupaGroqKeyPool?: RotatingKeyPool };
 const groqPool = (globalForGroqPool.__rupaGroqKeyPool ??= new RotatingKeyPool(60_000));
 
-function retryAfterMs(header: string | null): number | undefined {
-  if (!header) return undefined;
-  const trimmed = header.trim();
-  const sec = Number(trimmed);
-  if (Number.isFinite(sec) && sec >= 0) return sec * 1_000;
-  return parseRetryAfterFromText(trimmed);
-}
-
 async function readSafeErrorInfo(res: Response): Promise<{ detail?: string; retryMs?: number }> {
+  // retry-after = detik; x-ratelimit-reset-* = durasi gaya "7.66s" / "2m59.56s".
   const headerRetry =
-    retryAfterMs(res.headers.get('retry-after')) ??
-    parseRetryAfterFromText(res.headers.get('x-ratelimit-reset-tokens') ?? undefined) ??
-    parseRetryAfterFromText(res.headers.get('x-ratelimit-reset-requests') ?? undefined);
+    parseDurationMs(res.headers.get('retry-after')) ??
+    parseDurationMs(res.headers.get('x-ratelimit-reset-tokens')) ??
+    parseDurationMs(res.headers.get('x-ratelimit-reset-requests'));
   let rawText = '';
   try {
     rawText = await res.text();
@@ -177,7 +189,14 @@ async function requestOnce(
       const errInfo = await readSafeErrorInfo(res);
       throw new GroqError('http', res.status, errInfo.retryMs, errInfo.detail);
     }
-    const parsed = CompletionSchema.safeParse(await res.json());
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      // 200 tapi body bukan JSON: masalah format balasan, bukan masalah key/jaringan.
+      throw new GroqError(ctrl.signal.aborted ? 'timeout' : 'format');
+    }
+    const parsed = CompletionSchema.safeParse(body);
     const content = parsed.success ? parsed.data.choices[0].message.content : null;
     if (!content) throw new GroqError('format');
     return { text: content, model };
@@ -193,7 +212,7 @@ function isQuotaOrTokenError(err: unknown): err is GroqError {
   return (
     err instanceof GroqError &&
     err.kind === 'http' &&
-    (err.status === 429 || err.status === 402 || err.status === 413 || isTokenOrQuotaMessage(err.detail))
+    isQuotaClassification(classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail))
   );
 }
 
@@ -211,17 +230,14 @@ async function callSingleKeyWithModelFallback(
   for (let i = 0; i < models.length; i++) {
     const m = models[i];
     const remaining = keyDeadline - Date.now();
-    if (remaining < MIN_RETRY_BUDGET_MS && i > 0) break;
+    if (i > 0 && remaining < MIN_RETRY_BUDGET_MS) break;
+    if (remaining < MIN_FIRST_CALL_MS) throw lastError ?? new GroqError('budget');
     try {
-      return await requestOnce(key, messages, { ...opts, model: m }, Math.max(MIN_RETRY_BUDGET_MS, remaining), m);
+      return await requestOnce(key, messages, { ...opts, model: m }, remaining, m);
     } catch (e) {
       lastError = e;
-      if (isQuotaOrTokenError(lastError)) {
-        if (hasBackupKeys) {
-          throw lastError;
-        }
-      }
-      if (opts.json && e instanceof GroqError && e.kind === 'http' && e.status === 400 && !isTokenOrQuotaMessage(e.detail)) {
+      if (hasBackupKeys && isQuotaOrTokenError(lastError)) throw lastError;
+      if (opts.json && isJsonModeError(e)) {
         const remNoJson = keyDeadline - Date.now();
         if (remNoJson >= MIN_RETRY_BUDGET_MS) {
           try {
@@ -231,12 +247,8 @@ async function callSingleKeyWithModelFallback(
           }
         }
       }
-      if (isUnsupportedModelError(lastError) && !isQuotaOrTokenError(lastError) && i + 1 < models.length) {
-        continue;
-      }
-      if (hasBackupKeys && isQuotaOrTokenError(lastError)) {
-        throw lastError;
-      }
+      if (isUnsupportedModelError(lastError) && i + 1 < models.length) continue;
+      if (hasBackupKeys && isQuotaOrTokenError(lastError)) throw lastError;
       if (!hasBackupKeys && isTransient(lastError)) {
         const wait = Math.max(RETRY_DELAY_MS, (lastError as GroqError).retryAfterMs ?? 0);
         const remAfterWait = keyDeadline - Date.now() - wait;
@@ -248,24 +260,23 @@ async function callSingleKeyWithModelFallback(
             lastError = e3;
           }
         }
-        if (i + 1 < models.length) continue;
       }
       throw lastError;
     }
   }
-  throw lastError;
+  throw lastError ?? new GroqError('budget');
 }
 
 export function getGroqKeys(): string[] {
   return collectKeysFromEnv(process.env, 'GROQ');
 }
 
-function classifyGroqError(err: unknown) {
+export function classifyGroqError(err: unknown): KeyErrorClassification {
   if (err instanceof GroqError) {
     if (err.kind === 'http') return classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail);
-    if (err.kind === 'timeout' || err.kind === 'network') {
-      return { rotate: true, cooldownMs: 15_000, reason: err.kind };
-    }
+    // Timeout/jaringan bukan kesalahan key: boleh coba key lain bila waktu masih ada, tanpa cooldown.
+    if (err.kind === 'timeout' || err.kind === 'network') return { rotate: true, cooldownMs: 0, reason: err.kind };
+    if (err.kind === 'budget') return { rotate: false, cooldownMs: 0, reason: 'budget' };
   }
   return { rotate: false, cooldownMs: 0, reason: 'format' };
 }
@@ -296,9 +307,7 @@ export const groq = {
       keys,
       groqPool,
       async (key, idx) => {
-        if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) {
-          throw new GroqError('timeout');
-        }
+        if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) throw new GroqError('budget');
         return callSingleKeyWithModelFallback(key, messages, opts, models, deadline, perKeyCapMs, keys.length > 1);
       },
       classifyGroqError,
@@ -337,9 +346,7 @@ export const groq = {
       keys,
       groqPool,
       async (key, idx) => {
-        if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) {
-          throw new GroqError('timeout');
-        }
+        if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) throw new GroqError('budget');
         return callSingleKeyWithModelFallback(
           key,
           wireMessages,

@@ -3,7 +3,7 @@ import Image from 'next/image';
 import { useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { SAMPLE_ENTRIES } from '@/lib/services/sortir.service';
-import { ACCEPT_IMAGE_ATTR, UPLOAD_PICKS } from '@/lib/ai/sortir-engine';
+import { ACCEPT_IMAGE_ATTR, MATERIAL_PICKS } from '@/lib/ai/sortir-engine';
 import { SourceVisual, type SourceVis } from './SourceVisual';
 import type { SampleKey, SortirMaterialCategory } from '@/types/ai';
 
@@ -200,7 +200,7 @@ export function SortirUnsupported({
       {warnings.length ? (
         <div className="warn-box" role="note" style={{ textAlign: 'left', width: '100%' }}>
           <Icon name="warn" />
-          <ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+          <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
         </div>
       ) : null}
       <div className="row gap-8 wrapf">
@@ -247,7 +247,7 @@ export function SortirUploadChoice({
           {reason || 'Layanan Vision API (Groq Vision / Gemini Vision) belum aktif atau gagal memproses foto ini. Anda dapat mencoba ulang atau memilih kategori material yang paling sesuai di bawah.'}
         </p>
         <div className="chips">
-          {UPLOAD_PICKS.map(([k, l]) => (
+          {MATERIAL_PICKS.map(([k, l]) => (
             <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>
           ))}
         </div>

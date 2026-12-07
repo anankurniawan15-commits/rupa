@@ -1,28 +1,20 @@
-import type { ChatOptions, GroqMessage } from '@/lib/clients/groq';
+import type { ChatOptions } from '@/lib/clients/groq';
 import { CRISP_DM_SPEC } from './crisp-dm';
+import { extractJsonObject } from './json';
 import { safetyWarnings } from './safety';
 import {
   buildScenarioFromLlm,
-  extractJsonObject,
   normalizeMaterialCategory,
   SORTIR_MATERIAL_CATEGORIES,
   SortirLlmRawSchema,
+  visionConfidenceThreshold,
   type SortirLlmRaw,
-  type SortirRequest,
 } from './sortir-schema';
 import type { SortirOutcome } from '@/types/ai';
 
-export type SortirPath = 'llm' | 'fallback';
-
 export interface SortirAnalyzeResult {
   outcome: SortirOutcome;
-  path: SortirPath;
-  reason?: string;
-}
-
-export interface SortirDeps {
-  vision: (imageDataUrl: string, prompt: string, opts?: ChatOptions) => Promise<string>;
-  chat: (messages: GroqMessage[], opts?: ChatOptions) => Promise<string>;
+  path: 'llm';
 }
 
 export type SortirVisionProviderFn = (
@@ -91,86 +83,6 @@ Kembalikan hanya JSON valid dengan struktur berikut:
 }`;
 }
 
-/** Prompt AI Sortir Barang lama (tetap dipertahankan untuk kompatibilitas modul/unit test). */
-export const SORTIR_PROMPT = `Anda adalah AI Sortir Barang untuk RUPA.
-Periksa foto dengan teliti: amati kilau permukaan, ketebalan dinding, garis patahan/retakan (misalnya pecahan kaca bening vs plastik tipis/akrilik), tekstur serat kain, serat kayu, karat/pantulan logam, dan kondisi keausan.
-Perkirakan material hanya dari bukti yang terlihat pada foto atau deskripsi pengguna.
-Jangan mengarang komposisi kimia, jenis polimer, persentase serat, atau keamanan barang.
-Jangan keluarkan angka confidence atau persentase keyakinan.
-Jika bukti tidak cukup untuk menentukan material, gunakan material_category = "unknown".
-Jika foto berupa tangkapan layar aplikasi, dokumen, meme, teks saja, atau bukan barang fisik nyata, isi supported = false.
-
-Kategori material yang diizinkan (pilih tepat satu):
-Tekstil, Plastik, Kertas, Kaca, Logam, Kayu, Karet, Lainnya / Campuran, unknown
-
-Keluarkan JSON valid dengan struktur persis berikut:
-{
-  "supported": true,
-  "item_name": "nama barang singkat dalam bahasa Indonesia (mis. gelas kaca pecah, botol plastik, celana denim)",
-  "material_category": "salah satu kategori di atas",
-  "composition_estimate": "perkiraan singkat atau ketidakpastiannya",
-  "visible_conditions": ["kondisi terlihat 1", "kondisi terlihat 2"],
-  "limitations": ["batasan analisis dari foto/deskripsi"],
-  "recommended_action": "saran langkah awal yang aman dan realistis",
-  "upcycle_ideas": [
-    {"title": "ide 1", "description": "penjelasan singkat cara pemanfaatan"},
-    {"title": "ide 2", "description": "penjelasan singkat cara pemanfaatan"},
-    {"title": "ide 3", "description": "penjelasan singkat cara pemanfaatan"}
-  ],
-  "marketplace_search_terms": ["kata kunci 1", "kata kunci 2"]
-}
-
-Aturan:
-- Gunakan Bahasa Indonesia sederhana dan jujur.
-- Jika terlihat pecahan tajam, retak, atau barang rusak, sebutkan kondisi tersebut di visible_conditions dan utamakan langkah aman di recommended_action.
-- Berikan tepat tiga ide upcycle atau pengolahan ulang yang realistis untuk kondisi barang tersebut.
-- Pisahkan fakta yang terlihat dari perkiraan, dan jangan menganggap barang aman tanpa pemeriksaan langsung.`;
-
-const FALLBACK_RULES: { re: RegExp; material: string; label: string; action: string }[] = [
-  {
-    re: /\b(kaca|beling|cermin|botol kaca|toples kaca|gelas kaca)\b/i,
-    material: 'Kaca',
-    label: 'wadah atau barang kaca',
-    action: 'Periksa retakan atau tepi tajam terlebih dahulu; bersihkan untuk dipakai ulang atau setor ke bank sampah kaca.',
-  },
-  {
-    re: /\b(jeans|denim|jins|kain|katun|kaos|kemeja|jaket|baju|celana|perca|handuk|tekstil)\b/i,
-    material: 'Tekstil',
-    label: 'pakaian atau kain bekas',
-    action: 'Jika masih kuat dan bersih, jahit ulang menjadi tas/pouch atau tawarkan ke kreator tekstil.',
-  },
-  {
-    re: /\b(botol|plastik|galon|tutup botol|wadah plastik|ember|sedotan|jerigen|kresek|hdpe|pet)\b/i,
-    material: 'Plastik',
-    label: 'wadah atau kemasan plastik',
-    action: 'Lepas label, cuci bersih, lalu setor ke bank sampah atau pisahkan tutup HDPE untuk kreator.',
-  },
-  {
-    re: /\b(kursi|meja|kayu|lemari|palet|rak|papan|jati|triplek|bambu|rotan)\b/i,
-    material: 'Kayu',
-    label: 'barang atau furnitur kayu',
-    action: 'Periksa kekuatan sambungan dan retakan terlebih dahulu sebelum diperbaiki atau diambil kayunya.',
-  },
-  {
-    re: /\b(kertas|kardus|karton|koran|majalah|buku bekas|kotak paket)\b/i,
-    material: 'Kertas',
-    label: 'kertas atau kardus bekas',
-    action: 'Pastikan kering dan bebas minyak, lalu pakai ulang untuk packing atau setor ke daur ulang kertas.',
-  },
-  {
-    re: /\b(kaleng|logam|besi|aluminium|seng|baja|kaleng cat|kaleng biskuit|panci)\b/i,
-    material: 'Logam',
-    label: 'wadah atau barang logam',
-    action: 'Hati-hati tepi tajam; bersihkan kaleng yang aman untuk dijadikan pot atau salurkan ke kreator/bank sampah logam.',
-  },
-  {
-    re: /\b(karet|ban|ban dalam|selang|sandal karet|sol karet)\b/i,
-    material: 'Karet',
-    label: 'bahan karet bekas',
-    action: 'Cuci bersih dan keringkan; bahan karet yang masih elastis bisa diolah menjadi tali atau disalurkan ke kreator karet.',
-  },
-];
-
 /**
  * Sesuai Section B `sortir.py` terbaru:
  * Jika hanya terdapat deskripsi teks tanpa gambar, jalankan Safety Gate lalu minta pengguna memilih material manual.
@@ -193,34 +105,48 @@ export function analyzeTextOnlySortir(description: string): SortirOutcome {
 }
 
 /**
- * Sesuai Section A `sortir.py` terbaru:
- * Groq Vision API utama -> Gemini Vision API fallback, dengan Safety Gate & confidence threshold 60%.
- * Tidak menghasilkan rekomendasi DIY/upcycle pada tahap sortir gambar.
+ * Parse + validasi balasan Vision. Melempar bila JSON rusak atau confidence tidak ada pada hasil
+ * yang didukung — dipakai sebagai `validate` di router sehingga Gemini dicoba bila Groq membalas rusak.
+ */
+export function parseSortirVisionReply(text: string): SortirLlmRaw {
+  const json = extractJsonObject(text);
+  if (json === undefined || typeof json !== 'object' || json === null || Array.isArray(json)) {
+    throw new Error('vision_invalid_json');
+  }
+  const d = SortirLlmRawSchema.parse(json);
+  if (d.supported && normalizeMaterialCategory(d.material_category) !== 'unknown' && d.confidence === null) {
+    throw new Error('vision_missing_confidence');
+  }
+  return d;
+}
+
+/**
+ * Sesuai Section A `sortir.py`:
+ * Groq Vision API utama -> Gemini Vision API fallback, dengan Safety Gate & ambang confidence
+ * (VISION_CONFIDENCE_THRESHOLD, default 60). Tidak menghasilkan rekomendasi DIY/upcycle dari LLM;
+ * langkah yang disarankan berasal dari tabel bawaan material.
  */
 export async function analyzeSortirVision(
   req: { imageDataUrl: string; description?: string },
   visionFn: SortirVisionProviderFn,
+  opts: { timeoutMs?: number } = {},
 ): Promise<SortirAnalyzeResult> {
   const note = (req.description || '').trim();
   const prompt = buildSortirVisionPrompt(note);
-  const res = await visionFn(req.imageDataUrl, prompt, { json: true, temperature: 0.2, maxTokens: 1200 });
+  const res = await visionFn(req.imageDataUrl, prompt, {
+    json: true,
+    temperature: 0.2,
+    maxTokens: 1200,
+    ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+    validate: (text) => void parseSortirVisionReply(text),
+  });
 
-  const json = extractJsonObject(res.text);
-  if (json === undefined || typeof json !== 'object' || json === null) {
-    throw new Error(`Respons ${res.provider} bukan JSON yang valid.`);
-  }
-
-  const parsed = SortirLlmRawSchema.safeParse(json);
-  if (!parsed.success) {
-    throw new Error(`Struktur respons ${res.provider} tidak valid.`);
-  }
-
-  const d = parsed.data;
-  if (d.supported === false) {
+  const d = parseSortirVisionReply(res.text);
+  if (!d.supported) {
     return {
       outcome: {
         status: 'unsupported',
-        warnings: d.warnings || [],
+        warnings: d.warnings,
         reason: d.composition_estimate || 'Gambar tidak menunjukkan barang fisik yang dapat dianalisis.',
       },
       path: 'llm',
@@ -228,27 +154,12 @@ export async function analyzeSortirVision(
   }
 
   const normalizedCat = normalizeMaterialCategory(d.material_category);
-  const rawConf = typeof d.confidence === 'number' && Number.isFinite(d.confidence) ? d.confidence : null;
-  if (rawConf === null || rawConf < 0 || rawConf > 100) {
-    throw new Error(`Nilai confidence dari ${res.provider} tidak valid.`);
-  }
+  const detectedObjects = d.detected_objects;
+  const visibleConditions = [...d.visible_conditions];
+  if (note) visibleConditions.push(`Catatan pengguna: ${note}`);
 
-  const detectedObjects = (d.detected_objects || []).map((x) => x.trim()).filter(Boolean);
-  const visibleConditions = (d.visible_conditions || []).map((x) => x.trim()).filter(Boolean);
-  if (note) {
-    visibleConditions.push(`Catatan pengguna: ${note}`);
-  }
-
-  const evidence = [
-    note,
-    d.item_name || '',
-    normalizedCat,
-    d.composition_estimate || '',
-    ...detectedObjects,
-    ...visibleConditions,
-  ].join(' ');
-  const gateWarnings = safetyWarnings(evidence);
-  const warnings = Array.from(new Set([...(d.warnings || []), ...gateWarnings]));
+  const evidence = [note, d.item_name, normalizedCat, d.composition_estimate, ...detectedObjects, ...visibleConditions].join(' ');
+  const warnings = Array.from(new Set([...d.warnings, ...safetyWarnings(evidence)]));
 
   if (normalizedCat === 'unknown') {
     return {
@@ -268,119 +179,51 @@ export async function analyzeSortirVision(
     };
   }
 
-  const roundedConf = Math.max(0, Math.min(100, Math.round(rawConf)));
-  const needsManualReview =
-    roundedConf < CRISP_DM_SPEC.confidenceThreshold || normalizedCat === 'Lainnya / Campuran';
+  const threshold = visionConfidenceThreshold();
+  const roundedConf = Math.round(d.confidence ?? 0);
+  const lowConfidence = roundedConf < threshold;
+  const mixed = normalizedCat === 'Lainnya / Campuran';
+  const needsManualReview = lowConfidence || mixed;
 
+  const reviewNote = lowConfidence
+    ? `Confidence ${roundedConf}% berada di bawah ambang ${threshold}% — verifikasi material secara manual sebelum dipilah atau dijual.`
+    : mixed
+      ? 'Material campuran — verifikasi komponen bahan secara manual sebelum dipilah atau dijual.'
+      : '';
   const limitations = [
     `Klasifikasi gambar dilakukan menggunakan ${res.provider} Vision (${res.model}).`,
     'Confidence merupakan estimasi keyakinan model dan belum dikalibrasi secara statistik.',
     'Komposisi kimia, ketebalan, kebersihan, dan kekuatan struktur barang tidak dapat dipastikan hanya melalui foto.',
+    ...(reviewNote ? [reviewNote] : []),
   ];
   const confNote =
-    'Confidence merupakan estimasi keyakinan visual dari Vision API dan bukan probabilitas yang telah dikalibrasi secara statistik.';
+    'Confidence merupakan estimasi keyakinan visual dari Vision API dan bukan probabilitas yang telah dikalibrasi secara statistik.' +
+    (reviewNote ? ' ' + reviewNote : '');
 
-  const rawForBuilder: SortirLlmRaw = {
-    supported: true,
-    item_name: (d.item_name || '').trim() || 'Barang tidak teridentifikasi secara spesifik',
-    material_category: normalizedCat,
-    composition_estimate: (d.composition_estimate || '').trim() || 'Komposisi material belum dapat dipastikan.',
-    detected_objects: detectedObjects,
-    visible_conditions: visibleConditions.length ? visibleConditions : ['Perlu pemeriksaan kondisi fisik secara langsung'],
-    limitations,
-    recommended_action: needsManualReview
-      ? 'Confidence berada di bawah ambang atau material campuran — lakukan verifikasi material secara manual sebelum dipilah atau dijual.'
-      : 'Periksa kondisi fisik dan potensi risiko keamanan secara langsung sebelum dipilah atau disalurkan.',
-    confidence: roundedConf,
-    confidence_note: confNote,
-    warnings,
-    vision_provider: res.provider,
-    vision_backbone: res.model,
-    needs_manual_review: needsManualReview,
-    crisp_dm_version: CRISP_DM_SPEC.version,
-    upcycle_ideas: [],
-    marketplace_search_terms: [],
-  };
-
-  const built = buildScenarioFromLlm(rawForBuilder, note, 'llm');
+  const built = buildScenarioFromLlm(
+    {
+      supported: true,
+      item_name: d.item_name || 'Barang tidak teridentifikasi secara spesifik',
+      material_category: normalizedCat,
+      composition_estimate: d.composition_estimate || 'Komposisi material belum dapat dipastikan.',
+      detected_objects: detectedObjects,
+      visible_conditions: visibleConditions.length ? visibleConditions : ['Perlu pemeriksaan kondisi fisik secara langsung'],
+      limitations,
+      confidence: roundedConf,
+      confidence_note: confNote,
+      warnings,
+      vision_provider: res.provider,
+      vision_backbone: res.model,
+      needs_manual_review: needsManualReview,
+      crisp_dm_version: CRISP_DM_SPEC.version,
+      upcycle_ideas: [],
+      marketplace_search_terms: [],
+    },
+    note,
+    'llm',
+  );
   if (built.low || !built.scenario) {
-    return {
-      outcome: {
-        status: 'done',
-        scen: null,
-        customScenario: null,
-        low: true,
-        warnings,
-        limitations,
-      },
-      path: 'llm',
-    };
-  }
-
-  return {
-    outcome: { status: 'done', scen: null, customScenario: built.scenario, low: false },
-    path: 'llm',
-  };
-}
-
-export function fallbackSortirAnalysis(description: string): SortirOutcome {
-  const trimmed = (description || '').trim();
-  const matched = FALLBACK_RULES.find((r) => r.re.test(trimmed));
-  if (!matched) {
-    return { status: 'done', scen: null, customScenario: null, low: true };
-  }
-  const raw: SortirLlmRaw = {
-    supported: true,
-    item_name: matched.label,
-    material_category: matched.material,
-    composition_estimate: `Perkiraan berdasarkan deskripsi pengguna (${matched.material}); komposisi pasti perlu dicek langsung.`,
-    detected_objects: [],
-    visible_conditions: [trimmed.slice(0, 140)],
-    limitations: ['Analisis hanya didasarkan pada deskripsi teks singkat (model AI server belum aktif).'],
-    recommended_action: matched.action,
-    warnings: [],
-    upcycle_ideas: [],
-    marketplace_search_terms: [matched.material.toLowerCase(), 'upcycle'],
-  };
-  const built = buildScenarioFromLlm(raw, trimmed, 'fallback');
-  if (built.low || !built.scenario) {
-    return { status: 'done', scen: null, customScenario: null, low: true };
-  }
-  return { status: 'done', scen: null, customScenario: built.scenario, low: false };
-}
-
-export async function analyzeSortirWithLlm(req: SortirRequest, deps: SortirDeps): Promise<SortirAnalyzeResult> {
-  const note = (req.description || '').trim();
-  let rawText: string;
-
-  if (req.imageDataUrl) {
-    const prompt = `${SORTIR_PROMPT}\nKeterangan tambahan pengguna: ${note || 'Tidak ada.'}`;
-    rawText = await deps.vision(req.imageDataUrl, prompt, { json: true, temperature: 0.2, maxTokens: 900 });
-  } else {
-    const prompt = `${SORTIR_PROMPT}\nDeskripsi pengguna: ${note}`;
-    rawText = await deps.chat([{ role: 'user', content: prompt }], { json: true, temperature: 0.2, maxTokens: 900 });
-  }
-
-  const json = extractJsonObject(rawText);
-  if (json === undefined) {
-    return { outcome: note ? fallbackSortirAnalysis(note) : { status: 'error', errMsg: 'Respons AI tidak berbentuk JSON yang valid.' }, path: 'fallback', reason: 'invalid_json' };
-  }
-
-  const parsed = SortirLlmRawSchema.safeParse(json);
-  if (!parsed.success) {
-    return { outcome: note ? fallbackSortirAnalysis(note) : { status: 'error', errMsg: 'Format hasil AI tidak lengkap.' }, path: 'fallback', reason: 'invalid_schema' };
-  }
-
-  if (parsed.data.supported === false) {
-    return { outcome: { status: 'unsupported' }, path: 'llm' };
-  }
-
-  const built = buildScenarioFromLlm(parsed.data, note, 'llm');
-  if (built.low || !built.scenario) {
-    return {
-      outcome: { status: 'done', scen: null, customScenario: null, low: true },
-      path: 'llm',
-    };
+    return { outcome: { status: 'done', scen: null, customScenario: null, low: true, warnings, limitations }, path: 'llm' };
   }
 
   return {

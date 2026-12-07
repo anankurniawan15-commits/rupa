@@ -11,7 +11,7 @@ export interface KeyCooldownEntry {
 
 export interface KeyAttemptOutcome {
   ok: boolean;
-  /** Apakah kesalahan bersifat fatal terhadap key ini (429/402/401/403/5xx/timeout) sehingga perlu rotasi ke key berikutnya. */
+  /** Apakah kesalahan bersifat fatal terhadap key ini (429/402/401/403/5xx) sehingga perlu rotasi ke key berikutnya. */
   rotate?: boolean;
   /** Lama cooldown dalam ms bila key harus diistirahatkan sementara. */
   cooldownMs?: number;
@@ -129,11 +129,19 @@ export interface KeyErrorClassification {
   reason: string;
 }
 
+/**
+ * Pesan yang menandakan rate limit / kuota habis. Sengaja TIDAK memuat kata generik seperti
+ * "exceeded" atau "limit reached" (mis. `context_length_exceeded` bukan masalah kuota) dan tidak
+ * memuat 413 polos (gambar/permintaan terlalu besar bukan alasan untuk mengganti key).
+ */
 const TOKEN_QUOTA_REGEX =
-  /\b(429|402|413|tpd|tpm|rpd|rpm)\b|rate[_ -]?limit|insufficient[_ -]?quota|quota|resource[_ -]?exhausted|tokens?\s+per\s+(day|minute|hour)|too\s+many\s+requests|limit\s+reached|credit\s+balance|exceeded/i;
+  /(429|402|tpd|tpm|rpd|rpm)|rate[_ -]?limit|insufficient[_ -]?quota|quota|resource[_ -]?exhausted|tokens?\s+per\s+(day|minute|hour)|too\s+many\s+requests|credit\s+balance/i;
 
 const DAILY_QUOTA_REGEX =
-  /tokens?\s+per\s+day|requests?\s+per\s+day|\btpd\b|\brpd\b|daily\s+limit|insufficient[_ -]?quota|credit\s+balance/i;
+  /tokens?\s+per\s+day|requests?\s+per\s+day|tpd|rpd|daily\s+limit|insufficient[_ -]?quota|credit\s+balance/i;
+
+/** 413 hanya dianggap kuota bila jelas menyebut batas token per menit (Groq: "Request too large … tokens per minute (TPM)"). */
+const TPM_413_REGEX = /tokens?\s+per\s+minute|tpm/i;
 
 export function isTokenOrQuotaMessage(message?: string): boolean {
   return Boolean(message && TOKEN_QUOTA_REGEX.test(message));
@@ -143,30 +151,57 @@ export function isDailyQuotaMessage(message?: string): boolean {
   return Boolean(message && DAILY_QUOTA_REGEX.test(message));
 }
 
+/** Satuan diurutkan supaya `ms` dan `min` dicoba sebelum `m`/`s` (cegah "520ms" terbaca 520 menit). */
+const DURATION_PART_RE = /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|h(?:ours?)?|min(?:utes?)?|m|sec(?:onds?)?|s)(?![a-z])/gi;
+const DURATION_UNIT_MS: Record<string, number> = { ms: 1, h: 3_600_000, min: 60_000, m: 60_000, sec: 1_000, s: 1_000 };
+
+function unitMs(unit: string): number {
+  const u = unit.toLowerCase();
+  if (u === 'ms' || u.startsWith('millisecond')) return DURATION_UNIT_MS.ms;
+  if (u.startsWith('h')) return DURATION_UNIT_MS.h;
+  if (u.startsWith('min')) return DURATION_UNIT_MS.min;
+  if (u === 'm') return DURATION_UNIT_MS.m;
+  return DURATION_UNIT_MS.s;
+}
+
+/**
+ * Durasi gaya Go/Groq ("7.66s", "2m59.56s", "520ms", "1h2m") atau angka polos (detik) → ms.
+ * Dipakai untuk header `retry-after` dan `x-ratelimit-reset-*`.
+ */
+export function parseDurationMs(value?: string | null): number | undefined {
+  const v = (value || '').trim();
+  if (!v) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(v)) {
+    const sec = Number(v);
+    return Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1_000) : undefined;
+  }
+  const compact = v.replace(/\s+/g, '');
+  const whole = /^(?:\d+(?:\.\d+)?(?:ms|h|m|s))+$/i;
+  if (!whole.test(compact)) return undefined;
+  let total = 0;
+  for (const m of compact.matchAll(DURATION_PART_RE)) total += Number(m[1]) * unitMs(m[2]);
+  return Number.isFinite(total) && total > 0 ? Math.round(total) : undefined;
+}
+
 /**
  * Ekstrak estimasi tunggu (ms) dari teks error seperti:
- * "Please try again in 42.5s", "try again in 2m10s", atau "retryDelay: 30s".
+ * "Please try again in 42.5s", "try again in 2m10s", "try again in 520ms", atau "retryDelay": "30s".
  */
 export function parseRetryAfterFromText(message?: string): number | undefined {
   if (!message) return undefined;
-  const minSec = /(?:try again in|retry(?: after| in|Delay)?[:\s"]*)\s*(\d+)\s*m(?:in(?:utes?)?)?\s*(\d+(?:\.\d+)?)?\s*s/i.exec(
-    message,
-  );
-  if (minSec) {
-    const mins = Number(minSec[1] || 0);
-    const secs = Number(minSec[2] || 0);
-    const total = (mins * 60 + secs) * 1_000;
-    if (Number.isFinite(total) && total > 0) return Math.round(total);
+  const lead = /(?:try again in|retry[- ]?after|retry in|retryDelay)[:\s"']*/i.exec(message);
+  if (!lead) return undefined;
+  const rest = message.slice(lead.index + lead[0].length);
+  let total = 0;
+  let consumed = 0;
+  DURATION_PART_RE.lastIndex = 0;
+  for (const m of rest.matchAll(DURATION_PART_RE)) {
+    // Hanya potongan yang bersambung dari awal ("2m10s"), bukan angka lain di kalimat berikutnya.
+    if (m.index !== consumed && rest.slice(consumed, m.index).trim() !== '') break;
+    total += Number(m[1]) * unitMs(m[2]);
+    consumed = (m.index ?? 0) + m[0].length;
   }
-  const secOnly = /(?:try again in|retry(?: after| in|Delay)?[:\s"]*)\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)\b/i.exec(
-    message,
-  );
-  if (secOnly) {
-    const val = Number(secOnly[1]);
-    if (!Number.isFinite(val) || val <= 0) return undefined;
-    return secOnly[2].toLowerCase() === 'ms' ? Math.round(val) : Math.round(val * 1_000);
-  }
-  return undefined;
+  return Number.isFinite(total) && total > 0 ? Math.round(total) : undefined;
 }
 
 export function classifyHttpStatusForRotation(
@@ -174,8 +209,14 @@ export function classifyHttpStatusForRotation(
   retryAfterMs?: number,
   errorMessage?: string,
 ): KeyErrorClassification {
+  // 400 tidak pernah dianggap kuota (mis. context_length_exceeded, gambar rusak);
+  // 413 hanya kuota bila pesannya menyebut batas token per menit.
   const quotaHit =
-    status === 402 || status === 429 || status === 413 || isTokenOrQuotaMessage(errorMessage);
+    status === 400
+      ? false
+      : status === 413
+        ? TPM_413_REGEX.test(errorMessage || '')
+        : status === 402 || status === 429 || isTokenOrQuotaMessage(errorMessage);
 
   if ((status === 401 || status === 403) && !quotaHit) {
     return { rotate: true, cooldownMs: 300_000, reason: `auth_${status}` };
@@ -194,11 +235,15 @@ export function classifyHttpStatusForRotation(
   if (status && status >= 500) {
     return { rotate: true, cooldownMs: 15_000, reason: `server_${status}` };
   }
-  if (status === 400 || status === 404) {
+  // Galat klien lain (400, 404, 413 gambar terlalu besar, 422, …) sama untuk semua key: jangan rotasi.
+  if (status && status >= 400 && status < 500 && status !== 408) {
     return { rotate: false, cooldownMs: 0, reason: `client_${status}` };
   }
   return { rotate: true, cooldownMs: 20_000, reason: 'transient' };
 }
+
+/** Klasifikasi ini berarti key terkena rate limit/kuota (bukan galat permintaan). */
+export const isQuotaClassification = (c: KeyErrorClassification) => c.reason.startsWith('quota_');
 
 /**
  * Jalankan pemanggilan dengan rotasi otomatis ke semua key di `keys`.
@@ -224,8 +269,11 @@ export async function executeWithKeyRotation<T>(
       pool.clearCooldown(key);
       return result;
     } catch (err) {
-      lastError = err;
       const cls = classifyError(err);
+      // Waktu habis sebelum key ini sempat dipakai: key tidak bersalah (tanpa cooldown) dan
+      // galat yang lebih informatif dari key sebelumnya yang diteruskan.
+      if (cls.reason === 'budget') throw lastError ?? err;
+      lastError = err;
       if (cls.cooldownMs > 0) {
         pool.markCooldown(key, cls.cooldownMs, cls.reason, nowFn());
       }

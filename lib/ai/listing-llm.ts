@@ -4,7 +4,7 @@ import type { ChatOptions, GroqMessage } from '@/lib/clients/groq';
 import { CRISP_DM_SPEC } from './crisp-dm';
 import { claimsFlags, generateDescription, generateKeywords, suggestTitles } from './listing-assist';
 import { safetyWarnings } from './safety';
-import { extractJsonObject } from './sortir-schema';
+import { extractJsonObject } from './json';
 import type { ListingAiMeta, TitleSuggestion } from '@/types/ai';
 
 export const ListingAssistRequestSchema = z.discriminatedUnion('task', [
@@ -34,20 +34,50 @@ export const ListingAssistRequestSchema = z.discriminatedUnion('task', [
 
 export type ListingAssistRequest = z.infer<typeof ListingAssistRequestSchema>;
 
-const TitlesOutSchema = z.object({
-  title: z.string().min(3).max(70).optional(),
-  titles: z.array(z.string().min(3).max(70)).min(1).max(5).optional(),
-  category: z.string().max(60).optional().default(''),
-  material_tags: z.array(z.string().max(36)).max(8).optional().default([]),
-});
+/*
+ * Skema keluaran LLM longgar: teks kepanjangan dipotong (judul 70 karakter), array dipangkas,
+ * dan butir yang terlalu pendek dibuang — bukan menolak seluruh jawaban.
+ */
+const trimmedStrings = (maxItems: number, maxLen: number, minLen: number) =>
+  z
+    .array(z.unknown())
+    .transform((a) =>
+      a
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.trim().slice(0, maxLen).trim())
+        .filter((x) => x.length >= minLen)
+        .slice(0, maxItems),
+    )
+    .catch([]);
+
+const TitlesOutSchema = z
+  .object({
+    title: z
+      .string()
+      .transform((v) => v.trim().slice(0, 70).trim())
+      .optional()
+      .catch(undefined),
+    titles: trimmedStrings(5, 70, 3),
+    category: z.string().transform((v) => v.trim().slice(0, 60)).catch(''),
+    material_tags: trimmedStrings(8, 36, 1),
+  })
+  .refine((d) => (d.title && d.title.length >= 3) || d.titles.length > 0, { message: 'no_title' });
 
 const DescriptionOutSchema = z.object({
-  description: z.string().min(10).max(1200),
+  description: z
+    .string()
+    .transform((v) => v.trim().slice(0, 1200).trim())
+    .refine((v) => v.length >= 10, { message: 'too_short' }),
 });
 
 const KeywordsOutSchema = z.object({
-  keywords: z.array(z.string().min(2).max(40)).min(1).max(10),
+  keywords: trimmedStrings(10, 40, 2).refine((a) => a.length > 0, { message: 'no_keywords' }),
 });
+
+/** Validator untuk router (balasan rusak → provider berikutnya dicoba). */
+const validatorFor = (schema: z.ZodType) => (text: string) => {
+  if (!schema.safeParse(extractJsonObject(text)).success) throw new Error('listing_invalid_reply');
+};
 
 export interface ListingDeps {
   chat: (messages: GroqMessage[], opts?: ChatOptions) => Promise<string>;
@@ -116,6 +146,7 @@ async function runChat(
 export async function runListingAssistWithLlm(
   req: ListingAssistRequest,
   deps: ListingDeps,
+  opts: { timeoutMs?: number } = {},
 ): Promise<
   | { task: 'titles'; data: TitleSuggestion; path: 'llm' | 'fallback' }
   | { task: 'description'; description: string; path: 'llm' | 'fallback'; meta: ListingAiMeta }
@@ -178,14 +209,16 @@ Gunakan Bahasa Indonesia sederhana dan informatif.`;
         json: true,
         temperature: 0.3,
         maxTokens: 550,
+        timeoutMs: opts.timeoutMs,
+        validate: validatorFor(TitlesOutSchema),
       });
       const parsed = TitlesOutSchema.safeParse(extractJsonObject(text));
       if (!parsed.success) return { task: 'titles', data: fbData, path: 'fallback' };
 
       const primaryTitle = sanitizeTextAgainstClaims(
-        (parsed.data.title || parsed.data.titles?.[0] || fb.titles[0] || '').trim(),
+        (parsed.data.title || parsed.data.titles[0] || fb.titles[0] || '').trim(),
       ).slice(0, 70);
-      const rawTitles = parsed.data.titles?.length
+      const rawTitles = parsed.data.titles.length
         ? parsed.data.titles
         : primaryTitle
           ? [primaryTitle]
@@ -193,7 +226,7 @@ Gunakan Bahasa Indonesia sederhana dan informatif.`;
       const titles = rawTitles.map((t) => sanitizeTextAgainstClaims(t).slice(0, 70)).filter(Boolean);
       const finalPrimary = primaryTitle || titles[0] || fb.titles[0] || '';
       const existing = new Set(req.tags.map((x) => x.toLowerCase()));
-      const tags = (parsed.data.material_tags || fb.tags)
+      const tags = (parsed.data.material_tags.length ? parsed.data.material_tags : fb.tags)
         .map((t) => t.trim().toLowerCase())
         .filter((t) => t && !existing.has(t))
         .slice(0, 5);
@@ -250,6 +283,8 @@ Kembalikan JSON valid:
         json: true,
         temperature: 0.3,
         maxTokens: 500,
+        timeoutMs: opts.timeoutMs,
+        validate: validatorFor(DescriptionOutSchema),
       });
       const parsed = DescriptionOutSchema.safeParse(extractJsonObject(text));
       if (!parsed.success) return { task: 'description', description: fb, path: 'fallback', meta: fbGate };
@@ -283,6 +318,8 @@ Kembalikan JSON valid:
       json: true,
       temperature: 0.2,
       maxTokens: 300,
+      timeoutMs: opts.timeoutMs,
+      validate: validatorFor(KeywordsOutSchema),
     });
     const parsed = KeywordsOutSchema.safeParse(extractJsonObject(text));
     if (!parsed.success) return { task: 'keywords', keywords: fbKw, path: 'fallback', meta: fbKwGate };

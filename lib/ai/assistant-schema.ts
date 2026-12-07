@@ -101,15 +101,6 @@ export const GuideSchema = z.object({
 });
 export type Guide = z.infer<typeof GuideSchema>;
 
-/** JSON.parse yang tidak melempar. */
-export function parseJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Rapikan spasi lalu potong ke `max` karakter. */
 export function clip(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim();

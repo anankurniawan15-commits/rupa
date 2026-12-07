@@ -3,7 +3,8 @@ import { hasAnyTextLlmKey, isRotatedAuthError, rotatedTextChat } from '@/lib/cli
 import { respond } from '@/lib/ai/assistant-engine';
 import { answer, groqReason, type AnswerPath, type AnswerResult, type FailReason } from '@/lib/ai/assistant-llm';
 import { ASSISTANT_PROMPT_VERSION } from '@/lib/ai/assistant-prompts';
-import { AssistantRequestSchema, parseJson, sanitizeRequest, type AssistantRequest } from '@/lib/ai/assistant-schema';
+import { AssistantRequestSchema, sanitizeRequest, type AssistantRequest } from '@/lib/ai/assistant-schema';
+import { clientIp, readJsonBody } from '@/lib/ai/request';
 import { createRateLimiter } from '@/lib/rate-limit';
 import type { AssistantReply } from '@/types/ai';
 
@@ -12,10 +13,13 @@ import type { AssistantReply } from '@/types/ai';
  * Alur: rate limit → validasi zod → sanitasi id → Router Teks Groq/Gemini (rotasi key) → fallback mesin aturan.
  */
 
+/** Batas eksekusi platform (detik); tenggat internal 9 detik. */
+export const maxDuration = 15;
+
 const REQUEST_BUDGET_MS = 9_000;
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60_000;
-const MAX_BODY_CHARS = 16_000;
+const MAX_BODY_BYTES = 16_000;
 
 const takeToken = createRateLimiter(RATE_LIMIT, RATE_WINDOW_MS);
 
@@ -30,16 +34,6 @@ function log(event: string, detail: Record<string, string | number | undefined> 
 }
 
 type RouteResult = Omit<AnswerResult, 'path' | 'reason'> & { path: AnswerPath | 'error'; reason?: FailReason | 'no_key' | 'exception' };
-
-function clientIp(request: NextRequest): string {
-  return request.headers.get('x-forwarded-for')?.split(',')[0].trim() || request.headers.get('x-real-ip') || 'unknown';
-}
-
-async function readBody(request: NextRequest): Promise<unknown> {
-  if (Number(request.headers.get('content-length') || 0) > MAX_BODY_CHARS) return undefined;
-  const text = await request.text();
-  return text.length > MAX_BODY_CHARS ? undefined : parseJson(text);
-}
 
 async function replyFor(req: AssistantRequest, started: number): Promise<RouteResult> {
   const engine = { mode: req.mode, ctx: req.ctx, compare: req.compare, hidden: req.hidden };
@@ -60,7 +54,8 @@ export async function POST(request: NextRequest) {
     log('rate_limited');
     return NextResponse.json(errorReply(MSG_RATE), { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } });
   }
-  const parsed = AssistantRequestSchema.safeParse(await readBody(request));
+  const body = await readJsonBody(request, MAX_BODY_BYTES);
+  const parsed = AssistantRequestSchema.safeParse(body.ok ? body.body : undefined);
   if (!parsed.success) {
     log('bad_request', { issues: parsed.error.issues.length });
     return NextResponse.json(errorReply(MSG_BAD), { status: 400 });

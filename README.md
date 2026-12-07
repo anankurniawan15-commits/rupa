@@ -68,7 +68,7 @@ components/
   auth/ product/ home/ sortir/ assistant/ sell/ dashboard/ checkout/ payment/ orders/ profile/ shop/ admin/
   modals/                 ChatModal, ReasonModal, ReviewModal, TextModal (dipakai lintas halaman)
 lib/
-  clients/                groq.ts (chat() aktif; vision() STUB), supabase.ts, payment-gateway.ts (STUB)
+  clients/                groq.ts + gemini.ts (chat & vision, rotasi key), text-router.ts (Groq ↔ Gemini), supabase.ts, payment-gateway.ts (STUB)
   services/               satu-satunya akses data dari komponen (async + hook reaktif)
   ai/                     assistant-engine.ts, sortir-engine.ts, listing-assist.ts (port dari prototipe);
                           assistant-llm.ts, assistant-prompts.ts, assistant-schema.ts (AI Assistant + Groq)
@@ -95,12 +95,12 @@ Komponen tidak pernah membaca data langsung; semuanya lewat `lib/services`. Fung
 | `payment.service.ts` | VA/QR contoh, kontrol simulasi | `lib/clients/payment-gateway.ts` (createVA/createQris/createEwallet), status dari webhook + `verifySignature` |
 | `shop.service.ts` | store `db` | tabel `seller_profiles` (rekening dienkripsi di server) |
 | `moderation.service.ts` | store `db` | route handler `/api/admin` dengan cek role |
-| `sortir.service.ts` | skenario contoh; **foto sungguhan tidak dianalisis** | Groq vision lewat `lib/clients/groq.ts` di route handler |
+| `sortir.service.ts` | **sudah tersambung**: foto unggahan → `POST /api/sortir` (Groq Vision → Gemini Vision, atau layanan Python bila `PYTHON_AI_URL` diisi); foto contoh tetap simulasi lokal | hasil tersimpan ke tabel profil |
 | `assistant.service.ts` | **sudah tersambung**: `POST /api/assistant` → Groq chat + katalog `products.json` (lihat [AI Assistant](#ai-assistant)) | katalog & status listing dari tabel `products`; riwayat ke `assistant_sessions` / `assistant_messages` |
-| `listing-assist.service.ts` | saran judul/deskripsi berbasis aturan | Groq chat; `claimsFlags` tetap lokal |
+| `listing-assist.service.ts` | **sudah tersambung**: `POST /api/listing-assist` (Groq → Gemini), jatuh ke aturan lokal bila gagal/lambat | `claimsFlags` tetap lokal |
 | `profile.service.ts`, `seller.service.ts` | store `db` | tabel `profiles`, `addresses`, `messages` (Realtime) |
 
-Variabel lingkungan yang nanti dibutuhkan (`.env.local`, contoh di `.env.example`): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `GROQ_API_KEY`, `GROQ_CHAT_MODEL`, `PAYMENT_SERVER_KEY`.
+Variabel lingkungan yang nanti dibutuhkan (`.env.local`, contoh di `.env.example`): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `GROQ_API_KEY`, `GROQ_CHAT_MODEL`, `GEMINI_API_KEY`, `PYTHON_AI_URL`, `PYTHON_AI_TOKEN`, `PAYMENT_SERVER_KEY` (lihat [AI Sortir & AI Listing](#ai-sortir--ai-listing)).
 
 ### AI Assistant
 
@@ -192,7 +192,9 @@ Setiap jawaban mencetak satu baris di terminal `npm run dev`. Isi pesan pengguna
 
 | File | Isi |
 |---|---|
-| `lib/clients/groq.ts` | `chat()` ke Groq (server-only): timeout, coba ulang, `reasoning_effort: 'low'` untuk model gpt-oss. `vision()` untuk fitur AI Sortir belum diimplementasikan |
+| `lib/clients/groq.ts`, `lib/clients/gemini.ts` | `chat()`/`vision()` ke Groq dan Gemini (server-only): rotasi key, timeout per panggilan, `reasoning_effort: 'low'` untuk model gpt-oss |
+| `lib/clients/text-router.ts` | Failover Groq ↔ Gemini dengan tenggat total dan validasi balasan di dalam loop provider |
+| `lib/ai/request.ts` | `clientIp()` (hop terakhir `x-forwarded-for`) dan `readJsonBody()` dengan batas byte untuk ketiga route AI |
 | `lib/ai/assistant-llm.ts` | Alur LLM: `parseIntent`, `explain`, `consultLLM`, `answer()` |
 | `lib/ai/assistant-prompts.ts` | System prompt per tugas dan `ASSISTANT_PROMPT_VERSION` |
 | `lib/ai/assistant-schema.ts` | Skema zod input/keluaran, penyaring teks LLM, `ensureSafety`, batas `MAX_TEXT` (500 karakter) dan `MAX_HISTORY` (8 pesan) |
@@ -242,15 +244,28 @@ Ada jeda 15 detik antar giliran (atur dengan `ASSISTANT_EVAL_GAP_MS`) supaya tid
 
 - **Kuota gratis Groq kecil**: sekitar 8.000 token per menit untuk semua pengguna, kira-kira 3 pertanyaan belanja per menit. Lewat dari itu jawaban datang dari mesin aturan (`reason: http_429`). Untuk lalu lintas lebih tinggi diperlukan paket berbayar Groq.
 - **Endpoint terbuka untuk tamu.** Rancangan sistem mensyaratkan pengguna masuk dulu, tetapi autentikasi di repo ini masih mock sehingga `POST /api/assistant` belum memeriksa sesi. `TODO(Supabase)`: wajibkan sesi setelah Supabase Auth tersambung.
-- **Rate limit di memori satu instans** dan IP dibaca dari `x-forwarded-for`, jadi belum siap untuk produksi atau deployment dengan banyak instans.
+- **Rate limit di memori satu instans**, jadi belum siap untuk deployment dengan banyak instans. IP diambil dari hop **terakhir** `x-forwarded-for` (atau `x-vercel-forwarded-for` di Vercel), dengan asumsi tepat satu reverse proxy tepercaya di depan aplikasi — lihat `lib/ai/request.ts`.
 - **Data masih contoh.** Katalog dari `products.json`, daftar `hidden` dikirim dari browser, dan riwayat chat disimpan di `localStorage`. `TODO(Supabase)` ada di `searchCatalog`, `route.ts`, dan `assistant.service.ts`.
 - **Penyaring angka sengaja ketat**: alasan dari LLM yang memuat angka (misalnya "muat 2 buku") ikut dibuang.
 - **Tanpa LLM**, permintaan yang tidak ada di katalog (misalnya "kursi emas di bawah Rp10.000") dijawab dengan produk termurah yang paling mendekati, bukan "tidak ada".
 
 #### Catatan untuk kontributor
 
-- `chat()` di `lib/clients/groq.ts` boleh dipakai untuk bantuan listing, tetapi hanya dari route handler, bukan dari komponen `'use client'`.
-- `vision()` di file yang sama belum diisi; itu bagian AI Sortir.
+- Klien LLM (`lib/clients/*`) hanya boleh dipakai dari route handler, bukan dari komponen `'use client'`.
+
+### AI Sortir & AI Listing
+
+- `POST /api/sortir` (tenggat 25 dtk): foto JPEG/PNG/WebP base64 ≤ 4 MB → layanan Python (bila `PYTHON_AI_URL` diisi) → Groq Vision → Gemini Vision. Balasan Vision yang JSON-nya rusak langsung jatuh ke provider berikutnya. Langkah yang disarankan berasal dari tabel bawaan material (`MATERIAL_META` di `lib/ai/sortir-schema.ts`); confidence adalah estimasi Vision LLM (bukan probabilitas terkalibrasi) dan di bawah `VISION_CONFIDENCE_THRESHOLD` (default 60) wajib verifikasi manual.
+- `POST /api/listing-assist` (tenggat 15 dtk): judul/deskripsi/kata kunci dari Groq → Gemini, aturan lokal sebagai cadangan.
+- Layanan Python (`python_ai/`) opsional. Bila `PYTHON_AI_TOKEN` diisi, header `X-Rupa-AI-Token` dikirim. Balasan 4xx Python (mis. 413/422 foto tidak valid) ditampilkan ke pengguna tanpa mengulang panggilan Vision; galat jaringan/5xx/timeout/401 jatuh ke jalur TypeScript. Bila koneksi ditolak, Python dianggap mati selama 60 dtk.
+
+| Variabel | Keterangan |
+|---|---|
+| `GROQ_API_KEY(S)`, `GEMINI_API_KEY(S)` | Satu atau banyak key (dirotasi otomatis saat 429/kuota habis) |
+| `GROQ_VISION_MODEL`, `GEMINI_VISION_MODEL`, `GEMINI_TEXT_MODEL` | Model Vision/teks; model Groq cadangan dicoba bila model utama 404/decommissioned |
+| `TEXT_PROVIDER_ORDER` | `groq,gemini` atau `gemini,groq`; kosong = bergantian |
+| `VISION_CONFIDENCE_THRESHOLD` | Ambang verifikasi manual (0–100, default 60) |
+| `PYTHON_AI_URL`, `PYTHON_AI_TOKEN` | Kosong = layanan Python tidak dipakai |
 
 ## Catatan keamanan mock
 

@@ -5,8 +5,9 @@ import { Icon } from '@/components/ui/Icon';
 import { ProductCard } from '@/components/product/ProductCard';
 import { ChatModal } from '@/components/modals/SharedModals';
 import { useSortir, toast } from '@/lib/store';
-import { sampleOf, sortirService } from '@/lib/services/sortir.service';
-import { actionTitle, compressImageToDataUrl, validateFile } from '@/lib/ai/sortir-engine';
+import type { SortirFlow } from '@/lib/store/sortir';
+import { releaseSource, sampleOf, sortirService } from '@/lib/services/sortir.service';
+import { actionTitle, compressImageForUpload, validateFile } from '@/lib/ai/sortir-engine';
 import { applyManualMaterialSelection } from '@/lib/ai/sortir-schema';
 import { exploreHref } from '@/lib/services/product.service';
 import { listingAssistService } from '@/lib/services/listing-assist.service';
@@ -35,14 +36,27 @@ const toTop = () => {
 };
 
 /** Object URL foto unggahan dilepas saat diganti/dihapus. */
-const revoke = (src: SortirSource | null, next?: SortirSource | null) => {
-  if (src && src.kind === 'upload' && src.url && (!next || next.kind !== 'upload' || next.url !== src.url)) {
-    try {
-      URL.revokeObjectURL(src.url);
-    } catch {
-      /* noop */
-    }
-  }
+const revoke = releaseSource;
+
+/** Sumber baru = analisis baru: hasil, langkah 3–5, dan pilihan lama dibuang. */
+const FRESH_RESULT: Partial<SortirFlow> = {
+  step: 1,
+  maxStep: 1,
+  scen: null,
+  customScenario: null,
+  low: false,
+  lowWarnings: [],
+  lowLimitations: [],
+  lowNote: '',
+  unsupportedWarnings: [],
+  unsupportedReason: '',
+  picked: false,
+  errMsg: '',
+  choiceReason: '',
+  canRetry: false,
+  action: null,
+  openIdea: 0,
+  correcting: false,
 };
 
 /** AI Sortir — 5 langkah (Unggah, Identifikasi, Langkah, Ide, Marketplace). State alur di useSortir. */
@@ -52,7 +66,7 @@ export function SortirPage() {
   const setFlow = useSortir((s) => s.setFlow);
   const resetFlow = useSortir((s) => s.resetFlow);
   const ctrl = useRef<AbortController | null>(null);
-  const compressPromise = useRef<Promise<string> | null>(null);
+  const compressPromise = useRef<Promise<{ dataUrl: string; error: string }> | null>(null);
   const [chatWith, setChatWith] = useState<Seller | null>(null);
 
   // Analisis yang masih berjalan dibatalkan saat meninggalkan halaman.
@@ -142,27 +156,28 @@ export function SortirPage() {
   const analyze = async (next?: SortirSource) => {
     let s = next || useSortir.getState().flow.src;
     if (!s) return;
-    if (s.kind === 'upload' && !s.dataUrl && compressPromise.current) {
-      const dataUrl = await compressPromise.current;
-      s = { ...s, dataUrl };
+    if (s.kind === 'upload' && !s.dataUrl) {
+      const pending = compressPromise.current;
+      if (!pending) {
+        setFlow({ fileErr: 'Foto belum siap dianalisis. Pilih ulang fotonya.' });
+        return;
+      }
+      const url = s.url;
+      const { dataUrl, error } = await pending;
+      // Foto dihapus/diganti selama kompresi → jangan analisis foto lama.
+      const cur = useSortir.getState().flow.src;
+      if (compressPromise.current !== pending || !cur || cur.kind !== 'upload' || cur.url !== url) return;
+      if (!dataUrl) {
+        setFlow({ fileErr: error });
+        return;
+      }
+      s = { ...cur, dataUrl };
     }
     ctrl.current?.abort();
     const ac = new AbortController();
     ctrl.current = ac;
-    setSrc(s, {
-      status: 'loading',
-      loadIdx: 0,
-      errMsg: '',
-      choiceReason: '',
-      canRetry: false,
-      customScenario: null,
-      scen: null,
-      lowWarnings: [],
-      lowLimitations: [],
-      lowNote: '',
-      unsupportedWarnings: [],
-      unsupportedReason: '',
-    });
+    // Selama memuat hanya langkah 1 yang aktif, supaya stepper tidak membuka langkah 3–5 kosong.
+    setSrc(s, { ...FRESH_RESULT, status: 'loading', loadIdx: 0, fileErr: '' });
     try {
       const out = await sortirService.analyze(s, (i) => { if (!ac.signal.aborted) setFlow({ loadIdx: i }); }, ac.signal);
       if (ac.signal.aborted || useSortir.getState().flow.status !== 'loading') return;
@@ -210,14 +225,19 @@ export function SortirPage() {
     }
     const existingNote = src?.kind === 'upload' ? src.note : '';
     const baseSrc: SortirSource = { kind: 'upload', url, name: f.name, note: existingNote };
-    setSrc(baseSrc, { status: 'preview', fileErr: '', step: 1 });
-    const p = compressImageToDataUrl(f);
+    ctrl.current?.abort();
+    ctrl.current = null;
+    setSrc(baseSrc, { ...FRESH_RESULT, status: 'preview', fileErr: '' });
+    const p = compressImageForUpload(f);
     compressPromise.current = p;
-    void p.then((dataUrl) => {
+    void p.then(({ dataUrl, error }) => {
       const cur = useSortir.getState().flow.src;
-      if (!cur || cur.kind !== 'upload' || cur.url !== url) return;
-      if (!dataUrl && !url) {
-        setFlow({ status: 'idle', src: null, fileErr: 'Foto ini tidak bisa dibaca oleh browser. Coba simpan ulang sebagai JPG atau PNG.' });
+      if (compressPromise.current !== p || !cur || cur.kind !== 'upload' || cur.url !== url) return;
+      if (!dataUrl) {
+        // Tidak terbaca / terlalu besar: kembali ke unggah dengan pesan yang sama seperti validasi server.
+        revoke(cur);
+        compressPromise.current = null;
+        setFlow({ ...FRESH_RESULT, status: 'idle', src: null, fileErr: error });
         return;
       }
       setFlow({ src: { ...cur, url: cur.url || dataUrl, dataUrl } });
@@ -293,7 +313,12 @@ export function SortirPage() {
               manual={flow.manual}
               manualErr={flow.manualErr}
               onFile={handleFile}
-              onSample={(k) => setSrc({ kind: 'sample', key: k }, { status: 'preview', fileErr: '', errMsg: '' })}
+              onSample={(k) => {
+                ctrl.current?.abort();
+                ctrl.current = null;
+                compressPromise.current = null;
+                setSrc({ kind: 'sample', key: k }, { ...FRESH_RESULT, status: 'preview', fileErr: '' });
+              }}
               onManualChange={(v) => setFlow({ manual: v, manualErr: '' })}
               onManualSubmit={submitManual}
             />

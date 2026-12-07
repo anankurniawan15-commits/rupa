@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import { SELL_CATEGORIES } from '@/lib/data';
-import { claimsFlags } from './listing-assist';
 import { safetyWarnings } from './safety';
-import { buildScenarioFromLlm, SortirLlmRawSchema } from './sortir-schema';
+import { buildScenarioFromLlm, SortirLlmRawSchema, visionConfidenceThreshold } from './sortir-schema';
 import type { ListingAssistRequest } from './listing-llm';
 import type { SortirOutcome, SortirScenario, TitleSuggestion } from '@/types/ai';
 
@@ -13,6 +12,7 @@ import type { SortirOutcome, SortirScenario, TitleSuggestion } from '@/types/ai'
  */
 export const CRISP_DM_SPEC = {
   version: '1.0-crispdm',
+  /** Nilai bawaan; nilai efektif dibaca dari VISION_CONFIDENCE_THRESHOLD lewat `visionConfidenceThreshold()`. */
   confidenceThreshold: 60,
   minMacroF1Target: 0.7,
   maxEceTarget: 0.12,
@@ -27,11 +27,15 @@ export interface ClassifierPrediction {
   calibrated?: boolean;
 }
 
+export { visionConfidenceThreshold };
+
 /**
  * Phase 5/6 Deployment Gate untuk AI Sortir:
- *  - Confidence tidak pernah diambil dari LLM.
- *  - Jika classifier CV (EfficientNetV2 / ConvNeXt / SigLIP / ResNet) tersedia dan cocok, pakai skor model CV.
- *  - Jika belum dikalibrasi pada dataset lokal, atau berbeda pendapat, atau < threshold 60%, wajibkan verifikasi manual.
+ *  - Skor berasal dari estimasi keyakinan Vision LLM (Groq/Gemini), bukan classifier CV terkalibrasi,
+ *    kecuali `calibrated === true` dinyatakan eksplisit.
+ *  - Bila label prediksi berbeda dengan kategori skenario, atau skor < ambang
+ *    (VISION_CONFIDENCE_THRESHOLD, default 60), wajibkan verifikasi manual.
+ *  - Tanpa skor sama sekali → `conf: null` dan verifikasi manual.
  */
 export function applySortirConfidenceGate(
   scenario: SortirScenario,
@@ -45,13 +49,14 @@ export function applySortirConfidenceGate(
     };
   }
 
+  const threshold = visionConfidenceThreshold();
   const rawScore = Math.max(0, Math.min(100, Math.round(classifierPrediction.confidence)));
-  const modelName = classifierPrediction.backbone?.trim() || 'EfficientNetV2-S';
-  const isCalibrated = classifierPrediction.calibrated !== false;
+  const modelName = classifierPrediction.backbone?.trim() || 'Vision LLM';
+  const isCalibrated = classifierPrediction.calibrated === true;
   const matches = classifierPrediction.label.trim().toLowerCase() === scenario.cat.trim().toLowerCase();
 
   if (matches) {
-    const needsManualReview = rawScore < CRISP_DM_SPEC.confidenceThreshold;
+    const needsManualReview = rawScore < threshold;
     const syncedIdeas = scenario.ideas.map((idea, idx) => ({
       ...idea,
       matchScore: Math.max(68, Math.min(96, Math.round(rawScore * 0.35 + 62 - idx * 5))),
@@ -63,13 +68,13 @@ export function applySortirConfidenceGate(
         conf: rawScore,
         confLabel:
           rawScore >= 80
-            ? 'Akurasi tinggi (estimasi CV)'
-            : rawScore >= CRISP_DM_SPEC.confidenceThreshold
-              ? 'Akurasi sedang (estimasi CV)'
-              : 'Akurasi rendah — periksa manual',
+            ? 'Tinggi (estimasi Vision LLM)'
+            : rawScore >= threshold
+              ? 'Sedang (estimasi Vision LLM)'
+              : 'Rendah — periksa manual',
         confNote: needsManualReview
-          ? `Skor estimasi ${modelName} (${rawScore}%) di bawah ambang ${CRISP_DM_SPEC.confidenceThreshold}% — periksa atau koreksi material secara manual.`
-          : `Skor perkiraan akurasi dari ${modelName} (${rawScore}%). Tetap periksa kondisi fisik barang secara langsung sebelum diolah.`,
+          ? `Estimasi keyakinan ${modelName} (${rawScore}%) di bawah ambang ${threshold}% — periksa atau koreksi material secara manual.`
+          : `Estimasi keyakinan visual dari ${modelName} (${rawScore}%), bukan probabilitas terkalibrasi. Tetap periksa kondisi fisik barang secara langsung.`,
         needsManualReview,
       };
     }
@@ -78,116 +83,120 @@ export function applySortirConfidenceGate(
       ...scenario,
       ideas: syncedIdeas,
       conf: rawScore,
-      confLabel: rawScore >= 80 ? 'Tinggi (terkalibrasi)' : rawScore >= 60 ? 'Sedang (terkalibrasi)' : 'Rendah',
+      confLabel: rawScore >= 80 ? 'Tinggi (terkalibrasi)' : rawScore >= threshold ? 'Sedang (terkalibrasi)' : 'Rendah',
       confNote: needsManualReview
-        ? `Skor ${modelName} terkalibrasi (${rawScore}%) di bawah ambang ${CRISP_DM_SPEC.confidenceThreshold}% — perlu verifikasi manual.`
-        : `Skor berasal dari model ${modelName} terkalibrasi (Temperature Scaling CRISP-DM).`,
+        ? `Skor ${modelName} terkalibrasi (${rawScore}%) di bawah ambang ${threshold}% — perlu verifikasi manual.`
+        : `Skor berasal dari model ${modelName} yang dinyatakan terkalibrasi.`,
       needsManualReview,
     };
   }
 
-  const capped = Math.min(rawScore, CRISP_DM_SPEC.confidenceThreshold - 1);
+  const capped = Math.min(rawScore, threshold - 1);
   return {
     ...scenario,
     conf: capped,
     confLabel: 'Perlu verifikasi manual',
-    confNote: `Prediksi (${scenario.cat}) dan classifier ${modelName} (${classifierPrediction.label}) berbeda; silakan periksa atau koreksi material.`,
+    confNote: `Prediksi (${scenario.cat}) dan ${modelName} (${classifierPrediction.label}) berbeda; silakan periksa atau koreksi material.`,
     needsManualReview: true,
   };
 }
 
+/**
+ * Respons FastAPI `/api/sortir` (python_ai). Skema dasar sudah longgar (teks dipotong, bukan ditolak);
+ * Tanpa `classifier_prediction`, confidence Python diperlakukan sebagai estimasi Vision LLM (tidak terkalibrasi).
+ */
 const PythonSortirResponseSchema = SortirLlmRawSchema.extend({
-  confidence: z.number().nullable().optional(),
-  classifier_prediction: z.string().optional(),
-  vision_provider: z.string().nullable().optional(),
-  vision_backbone: z.string().nullable().optional(),
-  calibrated: z.boolean().optional(),
-  confidence_note: z.string().optional(),
-  needs_manual_review: z.boolean().optional(),
-  detected_objects: z.array(z.string()).optional(),
-  warnings: z.array(z.string()).optional(),
-  crisp_dm_version: z.string().optional(),
+  calibrated: z.boolean().optional().catch(undefined),
+  /** "vision_llm" pada python_ai terbaru. */
+  confidence_source: z.string().optional().catch(undefined),
+  /** Hanya ada bila classifier terpisah dipakai; bila ada dan berbeda kategori → gate verifikasi manual. */
+  classifier_prediction: z.string().optional().catch(undefined),
 });
 
 export function pythonSortirToOutcome(rawJson: unknown, evidenceText: string): SortirOutcome | null {
+  if (typeof rawJson !== 'object' || rawJson === null || Array.isArray(rawJson)) return null;
   const parsed = PythonSortirResponseSchema.safeParse(rawJson);
   if (!parsed.success) return null;
   const d = parsed.data;
-  if (d.supported === false) {
+  if (!d.supported) {
     return {
       status: 'unsupported',
-      warnings: d.warnings || [],
+      warnings: d.warnings,
       reason: d.composition_estimate,
     };
   }
 
   const built = buildScenarioFromLlm(d, evidenceText, 'llm');
   if (built.low || !built.scenario) {
-    const mergedWarnings = Array.from(new Set([...(d.warnings || []), ...safetyWarnings(evidenceText)]));
+    const mergedWarnings = Array.from(new Set([...d.warnings, ...safetyWarnings(evidenceText)]));
     return {
       status: 'done',
       scen: null,
       customScenario: null,
       low: true,
       warnings: mergedWarnings,
-      limitations: d.limitations || [],
+      limitations: d.limitations,
       noteText: d.composition_estimate,
     };
   }
 
-  const mergedWarnings = Array.from(new Set([...(built.scenario.warnings || []), ...(d.warnings || [])]));
+  const mergedWarnings = Array.from(new Set([...(built.scenario.warnings || []), ...d.warnings]));
   const pred: ClassifierPrediction | null =
     typeof d.confidence === 'number'
       ? {
           label: d.classifier_prediction || built.scenario.cat,
           confidence: d.confidence,
-          backbone: d.vision_backbone || undefined,
-          calibrated: d.calibrated ?? !Boolean(d.needs_manual_review),
+          backbone: d.vision_backbone ? `${d.vision_provider ? d.vision_provider + ' ' : ''}${d.vision_backbone}` : undefined,
+          calibrated: d.calibrated === true,
         }
       : null;
 
   const gated = applySortirConfidenceGate({ ...built.scenario, warnings: mergedWarnings }, pred);
-  if (typeof d.needs_manual_review === 'boolean') {
-    gated.needsManualReview = d.needs_manual_review;
-  }
-  gated.detectedObjects = d.detected_objects || gated.detectedObjects || [];
+  if (d.needs_manual_review === true) gated.needsManualReview = true;
+  gated.detectedObjects = d.detected_objects.length ? d.detected_objects : gated.detectedObjects || [];
   gated.visionProvider = d.vision_provider ?? gated.visionProvider ?? null;
   gated.visionBackbone = d.vision_backbone ?? gated.visionBackbone ?? null;
   gated.crispDmVersion = d.crisp_dm_version || CRISP_DM_SPEC.version;
   if (d.confidence_note) {
-    gated.confNote = d.confidence_note;
+    gated.confNote = `${d.confidence_note} ${gated.confNote}`.trim();
   }
 
   return { status: 'done', scen: null, customScenario: gated, low: false };
 }
 
+const lenientStr = (max: number) => z.string().transform((v) => v.trim().slice(0, max)).optional().catch(undefined);
+const lenientStrArr = (maxItems: number, maxLen: number) =>
+  z
+    .array(z.unknown())
+    .transform((a) =>
+      a
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.trim().slice(0, maxLen))
+        .filter(Boolean)
+        .slice(0, maxItems),
+    )
+    .optional()
+    .catch(undefined);
+
 const PythonListingResponseSchema = z.object({
-  title: z.string().optional(),
-  titles: z.array(z.string()).optional(),
-  category: z.string().optional(),
-  material_tags: z.array(z.string()).optional(),
-  description: z.string().optional(),
-  keywords: z.array(z.string()).optional(),
-  safety_warnings: z.array(z.string()).optional(),
+  title: lenientStr(70),
+  titles: lenientStrArr(5, 70),
+  category: lenientStr(60),
+  material_tags: lenientStrArr(8, 36),
+  description: lenientStr(1200),
+  keywords: lenientStrArr(10, 40),
+  safety_warnings: lenientStrArr(10, 260),
   claim_warnings: z
     .array(z.object({ phrase: z.string(), why: z.string() }))
-    .optional(),
-  needs_claim_review: z.boolean().optional(),
-  price_comparisons: z.array(z.unknown()).optional(),
-  price_reference_status: z.string().optional(),
-  text_provider: z.string().optional(),
-  text_model: z.string().optional(),
-  crisp_dm_version: z.string().optional(),
+    .optional()
+    .catch(undefined),
+  needs_claim_review: z.boolean().optional().catch(undefined),
+  price_comparisons: z.array(z.unknown()).optional().catch(undefined),
+  price_reference_status: lenientStr(200),
+  text_provider: lenientStr(60),
+  text_model: lenientStr(120),
+  crisp_dm_version: lenientStr(40),
 });
-
-/** Phase 5/6 Gate untuk AI Listing: pastikan tidak ada klaim berisiko & referensi harga < 3 pembanding tetap kosong. */
-export function evaluateListingClaimsGate(text: string) {
-  return {
-    claimFlags: claimsFlags(text),
-    safetyWarnings: safetyWarnings(text),
-    priceReferenceAllowed: (comparableCount: number) => comparableCount >= CRISP_DM_SPEC.minPriceComparables,
-  };
-}
 
 export function pythonListingToResponse(
   rawJson: unknown,

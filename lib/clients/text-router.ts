@@ -3,11 +3,15 @@ import { gemini, GeminiClientError, getGeminiKeys } from './gemini';
 import { groq, GroqError, getGroqKeys, type ChatOptions, type GroqMessage } from './groq';
 
 /**
- * Router Teks LLM dengan rotasi antar-key dan failover otomatis lintas provider (Groq <-> Gemini).
+ * Router LLM dengan rotasi antar-key dan failover otomatis lintas provider (Groq <-> Gemini).
  * Digunakan untuk:
- *  - Pembuatan teks saran pengolahan bahan setelah Computer Vision mengenali gambar (/api/sortir)
+ *  - Groq Vision → Gemini Vision pada AI Sortir (/api/sortir)
  *  - Asisten Rupa (/api/assistant)
  *  - Asisten Listing (/api/listing-assist)
+ *
+ * `opts.timeoutMs` adalah batas waktu TOTAL lintas provider: sisa waktu dihitung ulang sebelum
+ * provider kedua dicoba. `opts.validate` dijalankan di dalam loop, jadi balasan yang rusak
+ * (JSON/skema tidak valid) dari provider pertama otomatis jatuh ke provider berikutnya.
  */
 
 type ProviderName = 'groq' | 'gemini';
@@ -57,68 +61,60 @@ export function isRotatedAuthError(err: unknown): boolean {
   return false;
 }
 
-export async function rotatedTextChat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
-  const providers = resolveProviderOrder();
-  if (!providers.length) {
-    throw new GroqError('config');
-  }
+/** Provider kedua hanya dicoba bila sisa waktu masih ≥ ini. */
+const MIN_PROVIDER_BUDGET_MS = 1_500;
 
+type Meta = { text: string; provider: 'Groq' | 'Gemini'; model: string };
+
+async function runProviders(
+  providers: ProviderName[],
+  opts: ChatOptions,
+  call: (provider: ProviderName, opts: ChatOptions) => Promise<Meta>,
+): Promise<Meta> {
+  if (!providers.length) throw new GroqError('config');
+  const deadline = opts.timeoutMs !== undefined ? Date.now() + opts.timeoutMs : undefined;
   let lastError: unknown;
   for (let i = 0; i < providers.length; i++) {
-    const provider = providers[i];
+    let callOpts = opts;
+    if (deadline !== undefined) {
+      const remaining = deadline - Date.now();
+      if (i > 0 && remaining < MIN_PROVIDER_BUDGET_MS) break;
+      callOpts = { ...opts, timeoutMs: Math.max(0, remaining) };
+    }
     try {
-      return provider === 'groq' ? await groq.chat(messages, opts) : await gemini.chat(messages, opts);
+      const res = await call(providers[i], callOpts);
+      opts.validate?.(res.text);
+      return res;
     } catch (err) {
       lastError = err;
     }
   }
+  throw lastError ?? new GroqError('budget');
+}
 
-  throw lastError;
+export async function rotatedTextChat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
+  const res = await runProviders(resolveProviderOrder(), opts, (p, o) =>
+    p === 'groq' ? groq.chatWithMeta(messages, o) : gemini.chatWithMeta(messages, o),
+  );
+  return res.text;
 }
 
 /**
- * Sesuai listing.py terbaru: Groq menjadi provider utama dan Gemini cadangan otomatis
- * (otomatis mendahulukan Gemini sementara jika seluruh key Groq sedang cooldown karena token habis).
+ * Groq menjadi provider utama dan Gemini cadangan otomatis
+ * (Gemini didahulukan sementara bila seluruh key Groq sedang cooldown karena token habis).
  */
-export async function groqFirstTextChatWithMeta(
-  messages: GroqMessage[],
-  opts: ChatOptions = {},
-): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
-  const providers = resolveGroqFirstOrder();
-  if (!providers.length) throw new GroqError('config');
-
-  let lastError: unknown;
-  for (const provider of providers) {
-    try {
-      return provider === 'groq' ? await groq.chatWithMeta(messages, opts) : await gemini.chatWithMeta(messages, opts);
-    } catch (err) {
-      lastError = err;
-    }
-  }
-
-  throw lastError;
+export function groqFirstTextChatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<Meta> {
+  return runProviders(resolveGroqFirstOrder(), opts, (p, o) =>
+    p === 'groq' ? groq.chatWithMeta(messages, o) : gemini.chatWithMeta(messages, o),
+  );
 }
 
 /**
- * Sesuai sortir.py terbaru: Groq Vision menjadi provider utama dan Gemini Vision cadangan otomatis
- * (otomatis mendahulukan Gemini sementara jika seluruh key Groq sedang cooldown karena token habis).
+ * Groq Vision menjadi provider utama dan Gemini Vision cadangan otomatis
+ * (Gemini didahulukan sementara bila seluruh key Groq sedang cooldown karena token habis).
  */
-export async function rotatedVision(
-  imageDataUrl: string,
-  prompt: string,
-  opts: ChatOptions = {},
-): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
-  const providers = resolveGroqFirstOrder();
-  if (!providers.length) throw new GroqError('config');
-
-  let lastError: unknown;
-  for (const provider of providers) {
-    try {
-      return provider === 'groq' ? await groq.vision(imageDataUrl, prompt, opts) : await gemini.vision(imageDataUrl, prompt, opts);
-    } catch (err) {
-      lastError = err;
-    }
-  }
-
-  throw lastError;
+export function rotatedVision(imageDataUrl: string, prompt: string, opts: ChatOptions = {}): Promise<Meta> {
+  return runProviders(resolveGroqFirstOrder(), opts, (p, o) =>
+    p === 'groq' ? groq.vision(imageDataUrl, prompt, o) : gemini.vision(imageDataUrl, prompt, o),
+  );
 }

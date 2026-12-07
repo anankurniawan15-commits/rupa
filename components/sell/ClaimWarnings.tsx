@@ -11,7 +11,7 @@ export function ClaimWarnings({ flags, safetyWarnings = [] }: { flags: ClaimFlag
           <div>
             <b>Safety Gate — Catatan keamanan material</b>
             <ul>
-              {safetyWarnings.map((w) => <li key={w}>{w}</li>)}
+              {safetyWarnings.map((w, i) => <li key={i}>{w}</li>)}
             </ul>
           </div>
         </div>
@@ -22,7 +22,7 @@ export function ClaimWarnings({ flags, safetyWarnings = [] }: { flags: ClaimFlag
           <div>
             <b>Claim Review Gate — Klaim yang perlu dicek ulang</b>
             <ul>
-              {flags.map((f) => <li key={f.phrase}><b>{f.phrase}</b> — {f.why}</li>)}
+              {flags.map((f, i) => <li key={i}><b>{f.phrase}</b> — {f.why}</li>)}
             </ul>
           </div>
         </div>

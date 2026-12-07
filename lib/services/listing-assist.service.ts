@@ -1,7 +1,8 @@
 'use client';
 /**
  * ListingAssistService — asisten listing di halaman Jual Produk + penerbitan listing.
- * Memanggil POST /api/listing-assist (Groq chat) dengan fallback ke aturan lokal.
+ * Memanggil POST /api/listing-assist (Groq → Gemini) dengan fallback ke aturan lokal bila server
+ * gagal, lambat (> 17 dtk; tenggat server 15 dtk), atau membalas bukan JSON.
  */
 import { PROC_TIMES, SELL_CATEGORIES, SELL_CONDS, SELL_SHIPS, SELL_STEPS, CITIES } from '@/lib/data';
 import { calcPrice, claimsFlags, generateDescription, generateKeywords, priceReference, stepErrors, suggestTitles, AI_TIPS } from '@/lib/ai/listing-assist';
@@ -36,16 +37,21 @@ function buildLocalMeta(text: string): ListingAiMeta {
   };
 }
 
+/** Sedikit di atas tenggat server (15 dtk). */
+const CLIENT_TIMEOUT_MS = 17_000;
+
 async function callListingApi<T>(payload: unknown): Promise<T | null> {
   try {
     const res = await fetch('/api/listing-assist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
     });
     if (!res.ok) return null;
-    return (await res.json()) as T;
+    return ((await res.json().catch(() => null)) as T | null) ?? null;
   } catch {
+    // Timeout/jaringan: saran dibuat oleh aturan lokal (pemanggil) supaya penjual tetap terbantu.
     return null;
   }
 }

@@ -6,11 +6,11 @@ export function GuideBlock({ title, ideas, safety }: { title?: string; ideas?: G
   return (
     <div className="guide">
       <h3>{title || ''}</h3>
-      {(ideas || []).map((g) => (
-        <div className="g-idea" key={g.name}>
+      {(ideas || []).map((g, i) => (
+        <div className="g-idea" key={i}>
           <b>{g.name}</b>
           <span className="fine">{g.meta}</span>
-          <ol>{g.steps.map((s) => <li key={s}>{s}</li>)}</ol>
+          <ol>{g.steps.map((s, j) => <li key={j}>{s}</li>)}</ol>
         </div>
       ))}
       {safety ? (

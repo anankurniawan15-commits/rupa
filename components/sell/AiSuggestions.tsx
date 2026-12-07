@@ -58,8 +58,8 @@ export function TitleSuggestions({
         <div className="col gap-8">
           <span className="fine">Alternatif judul ({titles.length}): klik untuk memakai lalu sesuaikan.</span>
           <div className="sugg-list">
-            {titles.map((t) => (
-              <button key={t} type="button" className="sugg-item" onClick={() => onPick(t)}>
+            {titles.map((t, i) => (
+              <button key={i} type="button" className="sugg-item" onClick={() => onPick(t)}>
                 <span>{t}</span><span className="use">Pakai</span>
               </button>
             ))}
@@ -81,7 +81,7 @@ export function TitleSuggestions({
           <Icon name="warn" />
           <div>
             <b>Safety Gate</b>
-            <ul>{safetyWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+            <ul>{safetyWarnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
           </div>
         </div>
       ) : null}
@@ -91,7 +91,7 @@ export function TitleSuggestions({
           <Icon name="warn" />
           <div>
             <b>Claim Review Gate</b>
-            <ul>{claimWarnings.map((c) => <li key={c.phrase}><b>{c.phrase}</b> — {c.why}</li>)}</ul>
+            <ul>{claimWarnings.map((c, i) => <li key={i}><b>{c.phrase}</b> — {c.why}</li>)}</ul>
           </div>
         </div>
       ) : null}
