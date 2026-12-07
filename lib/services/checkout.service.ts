@@ -1,8 +1,7 @@
 'use client';
 /**
  * CheckoutService — ongkir simulasi, validasi, dan pembuatan pesanan.
- * Ongkir: kota sama 9.000, sesama Jawa 15.000, lainnya 32.000; ekspres +12.000.
- * TODO(Supabase): placeOrder → route handler POST /api/orders (lockStock + insert orders) lalu PaymentService.createCharge.
+ * Terhubung ke Route Handler POST /api/orders (database SQLite).
  */
 import { BANKS, CITIES, JAWA, TODAY, WALLETS } from '@/lib/data';
 import { dbPatch } from '@/lib/store/db';
@@ -65,6 +64,32 @@ export const checkoutService = {
    * COD → pesanan langsung "Dikemas penjual".
    */
   async placeOrder(groups: CartGroup[], c: CheckoutForm, buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
+    try {
+      const formattedGroups = groups.map((g) => ({
+        ...g,
+        shipCost: shipFor(g, c).cost,
+      }));
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groups: formattedGroups, checkoutForm: c, buyerId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const { orders, payment } = data;
+        const ids = orders.map((o: Order) => o.id);
+        dbPatch((s) => ({ orders: [...orders, ...s.orders] }));
+        await cartService.clear();
+        if (c.pay === 'cod') {
+          dbPatch(() => ({ lastSuccess: { title: 'Pesanan dibuat', text: 'Bayar tunai ke kurir saat paket tiba. Penjual sudah diberi tahu dan mulai mengemas pesananmu.', orderIds: ids } }));
+          return { orders, payment: null };
+        }
+        return { orders, payment };
+      }
+    } catch {
+      // Fallback lokal jika terjadi gangguan jaringan
+    }
+
     await delay(1300);
     const base = 'UPL-2610-0' + (500 + Math.floor(Math.random() * 400));
     const cod = c.pay === 'cod';

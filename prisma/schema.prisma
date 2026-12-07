@@ -1,0 +1,269 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String
+  phone     String   @default("")
+  password  String
+  role      String   @default("user") // "user" | "admin"
+  status    String   @default("aktif") // "aktif" | "diblokir"
+  joined    String   @default("Oktober 2026")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  shop          SellerProfile?
+  buyerProfile  BuyerProfile?
+  orders        Order[]        @relation("BuyerOrders")
+  sellerOrders  SellerOrder[]
+  listings      Listing[]
+  reports       Report[]
+  disputes      Dispute[]
+  cartItems     CartItem[]
+  wishlists     WishlistItem[]
+}
+
+model SellerProfile {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String   @unique
+  city      String
+  desc      String
+  bank      String
+  acct      String
+  holder    String
+  status    String   @default("pending") // "pending" | "verified" | "rejected"
+  note      String   @default("")
+  rating    Float    @default(0)
+  nrev      Int      @default(0)
+  resp      String   @default("± 1 jam")
+  accepts   String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model BuyerProfile {
+  id             String          @id @default(cuid())
+  userId         String          @unique
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  city           String          @default("")
+  bio            String          @default("")
+  notifOrder     Boolean         @default(true)
+  notifChat      Boolean         @default(true)
+  notifSortir    Boolean         @default(true)
+  notifPromo     Boolean         @default(false)
+  delPhoto       Boolean         @default(false)
+  personal       Boolean         @default(true)
+  addresses      Address[]
+  savedAnalyses  SavedAnalysis[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model Address {
+  id             String       @id @default(cuid())
+  buyerProfileId String
+  buyerProfile   BuyerProfile @relation(fields: [buyerProfileId], references: [id], onDelete: Cascade)
+  label          String
+  text           String
+  main           Boolean      @default(false)
+}
+
+model SavedAnalysis {
+  id             String       @id @default(cuid())
+  buyerProfileId String
+  buyerProfile   BuyerProfile @relation(fields: [buyerProfileId], references: [id], onDelete: Cascade)
+  title          String
+  date           String
+  scen           String
+}
+
+model Product {
+  id          String   @id
+  title       String
+  price       Int
+  sellerId    String   // ID penjual (misal "dinda", "budi")
+  cat         String   // "tekstil" | "kayu" | "plastik" | "aksesori" | "lainnya"
+  type        String
+  mats        String   // JSON string array e.g. '["denim","kain"]'
+  matShort    String
+  cond        String   // "baru" | "rekon" | "bahan"
+  origin      String
+  originShort String
+  made        String
+  finished    String
+  comp        String
+  dims        String
+  care        String
+  note        String
+  stock       Int
+  sold        Int      @default(0)
+  rating      Float    @default(0)
+  nrev        Int      @default(0)
+  date        Int
+  img         String?
+  gallery     String   // JSON string array
+  ph          String?
+  uses        String   // JSON string array
+  kw          String
+  hidden      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  orderItems  OrderItem[]
+  reviews     Review[]
+}
+
+model Listing {
+  id        String   @id
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title     String
+  price     Int
+  stock     Int
+  status    String   // "aktif" | "dijeda" | "habis" | "draf"
+  views     Int      @default(0)
+  img       String?
+  ph        String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Order {
+  id        String      @id // e.g. "UPL-2610-0501-A"
+  date      String
+  sellerId  String
+  buyerId   String
+  buyer     User        @relation("BuyerOrders", fields: [buyerId], references: [id])
+  ship      Int
+  status    String      // "menunggu" | "dikemas" | "dikirim" | "selesai" | "dibatalkan"
+  note      String?
+  resi      String?
+  reviewed  Boolean     @default(false)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  items     OrderItem[]
+  paymentId String?
+  payment   Payment?    @relation(fields: [paymentId], references: [id])
+}
+
+model OrderItem {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  qty       Int
+  price     Int
+  title     String
+}
+
+model SellerOrder {
+  id        String   @id
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  buyer     String
+  items     String
+  total     Int
+  status    String   // "baru" | "dikemas" | "dikirim" | "selesai"
+  date      String
+  resi      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Payment {
+  id        String   @id // e.g. "PAY-..."
+  amount    Int
+  method    String   // "va" | "ewallet" | "qris"
+  bank      String   @default("")
+  wallet    String   @default("")
+  va        String   @default("")
+  createdAt String   // timestamp string
+  deadline  String   // timestamp string
+  status    String   // "pending" | "paid" | "expired"
+  orders    Order[]
+}
+
+model Review {
+  id           String   @id @default(cuid())
+  productId    String?
+  product      Product? @relation(fields: [productId], references: [id])
+  sellerId     String?
+  authorName   String
+  rating       Int
+  text         String
+  date         String
+  reply        String   @default("")
+  productTitle String   @default("")
+  createdAt    DateTime @default(now())
+}
+
+model Report {
+  id        String   @id // e.g. "RPT-092"
+  pid       String   // productId
+  reason    String
+  reporter  String
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  date      String
+  detail    String
+  status    String   @default("open") // "open" | "down" | "dismissed"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Dispute {
+  id        String   @id // e.g. "DSP-0015"
+  orderId   String
+  buyer     String
+  seller    String
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  date      String
+  reason    String
+  detail    String
+  amount    Int
+  status    String   @default("open") // "open" | "closed"
+  decision  String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  qty       Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, productId])
+}
+
+model WishlistItem {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+}
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  threadKey String   // e.g. "laras"
+  from      String   // "me" | "them"
+  text      String
+  time      String
+  createdAt DateTime @default(now())
+}

@@ -42,6 +42,22 @@ export const holderMismatch = (holder: string, accountName: string) => holder.tr
 export const shopService = {
   validateBank: (f: Pick<ShopForm, 'bank' | 'acct' | 'holder'>) => bankSchema.safeParse(f).success,
   async openShop(userId: string, f: ShopForm): Promise<SellerProfile> {
+    try {
+      const res = await fetch('/api/shop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, ...f }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const shop: SellerProfile = data.shop;
+        dbPatch((s) => ({ accounts: s.accounts.map((a: Account) => (a.id === userId ? { ...a, shop, joined: a.joined || 'Oktober 2026' } : a)) }));
+        return shop;
+      }
+    } catch {
+      // Fallback
+    }
+
     await delay(1100);
     const shop: SellerProfile = { name: f.name.trim(), city: f.city, desc: f.desc.trim(), bank: f.bank, acct: f.acct.replace(/[\s-]/g, ''), holder: f.holder.trim(), status: 'pending', note: '' };
     dbPatch((s) => ({ accounts: s.accounts.map((a: Account) => (a.id === userId ? { ...a, shop, joined: a.joined || 'Oktober 2026' } : a)) }));

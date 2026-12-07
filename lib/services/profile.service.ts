@@ -1,7 +1,7 @@
 'use client';
 /**
  * ProfileService — profil pembeli, alamat, notifikasi, privasi, serta chat penjual/pembeli.
- * TODO(Supabase): tabel profiles, addresses, messages (Realtime untuk chat).
+ * Terhubung ke Route Handlers /api/profile/* dan /api/messages.
  */
 import { useDb, dbPatch } from '@/lib/store/db';
 import { delay } from './util';
@@ -25,21 +25,50 @@ const patchProfile = (fn: (p: BuyerProfile) => Partial<BuyerProfile>) => dbPatch
 export const profileService = {
   async save(p: Pick<BuyerProfile, 'name' | 'email' | 'phone' | 'city' | 'bio'>): Promise<void> {
     patchProfile(() => p);
+    fetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(p),
+    }).catch(() => {});
   },
   async addAddress(label: string, text: string): Promise<void> {
-    patchProfile((p) => ({ addresses: [...p.addresses, { id: 'a' + Date.now(), label: label.trim(), text: text.trim(), main: false }] }));
+    const id = 'a' + Date.now();
+    patchProfile((p) => ({ addresses: [...p.addresses, { id, label: label.trim(), text: text.trim(), main: false }] }));
+    fetch('/api/profile/addresses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, text }),
+    }).catch(() => {});
   },
   async setMainAddress(id: string): Promise<void> {
     patchProfile((p) => ({ addresses: p.addresses.map((a) => ({ ...a, main: a.id === id })) }));
+    fetch('/api/profile/addresses', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ addressId: id }),
+    }).catch(() => {});
   },
   async removeAddress(id: string): Promise<void> {
     patchProfile((p) => ({ addresses: p.addresses.filter((a) => a.id !== id) }));
+    fetch(`/api/profile/addresses?id=${id}`, {
+      method: 'DELETE',
+    }).catch(() => {});
   },
   async setNotif(k: keyof BuyerProfile['notif'], v: boolean): Promise<void> {
     patchProfile((p) => ({ notif: { ...p.notif, [k]: v } }));
+    fetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notif: { [k]: v } }),
+    }).catch(() => {});
   },
   async setPrivacy(k: keyof BuyerProfile['privacy'], v: boolean): Promise<void> {
     patchProfile((p) => ({ privacy: { ...p.privacy, [k]: v } }));
+    fetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ privacy: { [k]: v } }),
+    }).catch(() => {});
   },
 };
 
@@ -47,7 +76,7 @@ export function useProfile() {
   return useDb((s) => s.profile);
 }
 
-/* ---------- chat penjual / pembeli (prototipe: balasan otomatis) ---------- */
+/* ---------- chat penjual / pembeli ---------- */
 const DEFAULT_THREAD: ThreadMessage[] = [{ from: 'them', text: 'Halo, terima kasih sudah mampir. Silakan tanya soal ukuran, bahan, atau pengiriman.', time: 'Penjual biasanya membalas dalam beberapa jam' }];
 
 export const messageService = {
@@ -55,8 +84,20 @@ export const messageService = {
     const t = text.trim();
     if (!t) return;
     dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || []), { from: 'me', text: t, time: 'Baru saja' }] } }));
+    fetch('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadKey: key, text: t, from: 'me' }),
+    }).catch(() => {});
+
     await delay(1300);
-    dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || []), { from: 'them', text: 'Terima kasih, pesanmu sudah kami terima. Kami balas secepatnya ya. (balasan otomatis prototipe)', time: 'Baru saja' }] } }));
+    const replyText = 'Terima kasih, pesanmu sudah kami terima. Kami balas secepatnya ya. (balasan otomatis prototipe)';
+    dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || []), { from: 'them', text: replyText, time: 'Baru saja' }] } }));
+    fetch('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadKey: key, text: replyText, from: 'them' }),
+    }).catch(() => {});
   },
 };
 

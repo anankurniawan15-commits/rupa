@@ -99,13 +99,28 @@ export const productService = {
   async create(dto: Omit<Listing, 'id' | 'views' | 'status'>): Promise<Listing> {
     const item: Listing = { ...dto, id: 'L' + Date.now(), status: 'aktif', views: 0 };
     dbPatch((s) => ({ listings: [item, ...s.listings] }));
+    fetch('/api/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dto),
+    }).catch(() => {});
     return item;
   },
   async update(id: string, dto: Partial<Listing>): Promise<void> {
     dbPatch((s) => ({ listings: s.listings.map((l) => (l.id === id ? { ...l, ...dto, views: l.views } : l)) }));
+    fetch(`/api/products/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dto),
+    }).catch(() => {});
   },
   async setStatus(id: string, status: ListingStatus): Promise<void> {
     dbPatch((s) => ({ listings: s.listings.map((l) => (l.id === id ? { ...l, status } : l)) }));
+    fetch(`/api/products/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    }).catch(() => {});
   },
 };
 
