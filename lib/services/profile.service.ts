@@ -37,7 +37,7 @@ export const profileService = {
     fetch('/api/profile/addresses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label, text }),
+      body: JSON.stringify({ id, label: label.trim(), text: text.trim() }),
     }).catch(() => {});
   },
   async setMainAddress(id: string): Promise<void> {
@@ -50,7 +50,7 @@ export const profileService = {
   },
   async removeAddress(id: string): Promise<void> {
     patchProfile((p) => ({ addresses: p.addresses.filter((a) => a.id !== id) }));
-    fetch(`/api/profile/addresses?id=${id}`, {
+    fetch(`/api/profile/addresses?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }).catch(() => {});
   },
@@ -87,17 +87,13 @@ export const messageService = {
     fetch('/api/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ threadKey: key, text: t, from: 'me' }),
+      // Pengirim ditentukan server dari sesi; balasan otomatis juga disimpan server.
+      body: JSON.stringify({ threadKey: key, text: t }),
     }).catch(() => {});
 
     await delay(1300);
     const replyText = 'Terima kasih, pesanmu sudah kami terima. Kami balas secepatnya ya. (balasan otomatis prototipe)';
     dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || []), { from: 'them', text: replyText, time: 'Baru saja' }] } }));
-    fetch('/api/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ threadKey: key, text: replyText, from: 'them' }),
-    }).catch(() => {});
   },
 };
 

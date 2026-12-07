@@ -1,80 +1,44 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { NextResponse, type NextRequest } from 'next/server';
 import bcrypt from 'bcryptjs';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { accountSelect, toAccount } from '@/lib/server/account';
+import { BCRYPT_ROUNDS, serverRegisterSchema } from '@/lib/server/auth';
+import { clientIp, fail, handleError, parseBody, rateLimit } from '@/lib/server/http';
+import { setSessionCookie } from '@/lib/server/session';
+
+const EMAIL_TAKEN = 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.';
 
 export async function POST(req: NextRequest) {
   try {
-    const { name, email, phone, password } = await req.json();
+    const limited = rateLimit('register', clientIp(req));
+    if (limited) return limited;
 
-    if (!name || !email || !password) {
-      return NextResponse.json({ ok: false, error: 'Data registrasi tidak lengkap.' }, { status: 400 });
-    }
+    const body = await parseBody(req, serverRegisterSchema);
+    if (body instanceof NextResponse) return body;
 
-    const cleanEmail = email.toLowerCase().trim();
-    const existing = await prisma.user.findUnique({
-      where: { email: cleanEmail },
-    });
+    const existing = await prisma.user.findUnique({ where: { email: body.email }, select: { id: true } });
+    if (existing) return fail(409, EMAIL_TAKEN);
 
-    if (existing) {
-      return NextResponse.json(
-        { ok: false, error: 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.' },
-        { status: 409 }
-      );
-    }
-
-    const hashedPassword = bcrypt.hashSync(password, 10);
     const user = await prisma.user.create({
       data: {
-        name: name.trim(),
-        email: cleanEmail,
-        phone: phone?.trim() || '',
-        password: hashedPassword,
+        name: body.name,
+        email: body.email,
+        phone: body.phone,
+        password: await bcrypt.hash(body.password, BCRYPT_ROUNDS),
         role: 'user',
         status: 'aktif',
         joined: 'Oktober 2026',
-        buyerProfile: {
-          create: {
-            city: 'Bandung',
-            bio: '',
-            notifOrder: true,
-            notifChat: true,
-            notifSortir: true,
-            notifPromo: false,
-            delPhoto: false,
-            personal: true,
-          },
-        },
+        buyerProfile: { create: { city: 'Bandung' } },
       },
+      select: accountSelect,
     });
 
-    const account = {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-      status: user.status,
-      joined: user.joined,
-      shop: null,
-    };
-
-    const res = NextResponse.json({ ok: true, account });
-    res.cookies.set('rupa_uid', user.id, {
-      path: '/',
-      httpOnly: false,
-      sameSite: 'lax',
-      maxAge: 60 * 60 * 24 * 7,
-    });
-    res.cookies.set('rupa_role', user.role, {
-      path: '/',
-      httpOnly: false,
-      sameSite: 'lax',
-      maxAge: 60 * 60 * 24 * 7,
-    });
-
+    const res = NextResponse.json({ ok: true, account: toAccount(user, true) });
+    setSessionCookie(res, user);
     return res;
   } catch (error) {
-    console.error('Register error:', error);
-    return NextResponse.json({ ok: false, error: 'Terjadi kesalahan pada server.' }, { status: 500 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return fail(409, EMAIL_TAKEN);
+    return handleError('auth/register', error);
   }
 }

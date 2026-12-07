@@ -71,7 +71,8 @@ export const moderationService = {
     fetch('/api/admin/reports', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pid, reason, reporterName }),
+      // Nama pelapor diambil server dari sesi.
+      body: JSON.stringify({ pid, reason }),
     }).catch(() => {});
   },
   /** Dari Pesanan Saya: "Ajukan bantuan". */
@@ -80,7 +81,8 @@ export const moderationService = {
     fetch('/api/admin/disputes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId, sellerName, amount, reason, buyerName }),
+      // Nominal, nama pembeli & penjual dihitung server dari pesanan.
+      body: JSON.stringify({ orderId, reason }),
     }).catch(() => {});
   },
 };

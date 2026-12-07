@@ -155,13 +155,24 @@ export const authService = {
     return !!acc && passwordOf(acc.id) === pass;
   },
 
-  /** Simpan kata sandi baru; semua sesi akun itu dikeluarkan. */
-  async resetPassword(email: string, pass: string): Promise<void> {
-    fetch('/api/auth/reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, newPassword: pass }),
-    }).catch(() => {});
+  /**
+   * Simpan kata sandi baru; semua sesi akun itu dikeluarkan. Server memverifikasi kode OTP lagi.
+   * Gagal hanya bila server menolak (kode salah / terlalu banyak percobaan); gangguan jaringan → mock lokal.
+   */
+  async resetPassword(email: string, code: string, pass: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code: String(code).replace(/\D/g, ''), newPassword: pass }),
+      });
+      if (res.status === 400 || res.status === 429) {
+        const data = await res.json().catch(() => ({}));
+        return { ok: false, error: data.error || 'Kata sandi belum bisa diatur ulang. Coba lagi.' };
+      }
+    } catch {
+      // Fallback lokal
+    }
 
     await delay(900);
     const acc = findByEmail(email);
@@ -169,6 +180,7 @@ export const authService = {
       memPasswords.set(acc.id, pass);
       if (useSession.getState().userId === acc.id) useSession.getState().setUser(null);
     }
+    return { ok: true };
   },
 
   /** Catatan alasan dialihkan ke halaman Masuk, berdasarkan rute tujuan. */

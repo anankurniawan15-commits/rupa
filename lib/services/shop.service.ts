@@ -46,7 +46,8 @@ export const shopService = {
       const res = await fetch('/api/shop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, ...f }),
+        // Pemilik toko = pemilik sesi di server; userId tidak dikirim.
+        body: JSON.stringify({ name: f.name, city: f.city, desc: f.desc, bank: f.bank, acct: f.acct, holder: f.holder }),
       });
       const data = await res.json();
       if (res.ok && data.ok) {

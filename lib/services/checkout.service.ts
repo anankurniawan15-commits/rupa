@@ -3,7 +3,9 @@
  * CheckoutService — ongkir simulasi, validasi, dan pembuatan pesanan.
  * Terhubung ke Route Handler POST /api/orders (database SQLite).
  */
-import { BANKS, CITIES, JAWA, TODAY, WALLETS } from '@/lib/data';
+import { BANKS, CITIES, TODAY, WALLETS } from '@/lib/data';
+import { shipOptions } from '@/lib/shipping';
+import { toast } from '@/lib/store/toast';
 import { dbPatch } from '@/lib/store/db';
 import { addressSchema, fieldErrors } from '@/lib/validation';
 import { delay } from './util';
@@ -13,20 +15,10 @@ import { orderTotal } from './order.service';
 import type { CheckoutForm, Order, PayMethod, ShipOption } from '@/types/order';
 import type { Payment } from '@/types/payment';
 
-export { BANKS, WALLETS };
+export { BANKS, WALLETS, shipOptions };
 
 /** Pilihan kota di form alamat checkout (urut abjad seperti prototipe). */
 export const CHECKOUT_CITIES: string[] = [...CITIES].sort();
-
-export function shipOptions(from: string, to: string): ShipOption[] {
-  const same = from === to;
-  const java = JAWA.indexOf(from) >= 0 && JAWA.indexOf(to) >= 0;
-  const base = same ? 9000 : java ? 15000 : 32000;
-  return [
-    { id: 'reg', label: 'Reguler', cost: base, eta: same ? '1–2 hari' : java ? '2–4 hari' : '4–7 hari' },
-    { id: 'exp', label: 'Ekspres', cost: base + 12000, eta: same ? 'besok' : java ? '1–2 hari' : '2–3 hari' },
-  ];
-}
 
 export function shipFor(g: CartGroup, form: Pick<CheckoutForm, 'city' | 'ship'>): ShipOption {
   return shipOptions(g.seller.city, form.city).find((o) => o.id === (form.ship[g.sid] || 'reg'))!;
@@ -40,6 +32,9 @@ export const PAY_OPTIONS = (multiSeller: boolean): { id: PayMethod; label: strin
   { id: 'qris', label: 'QRIS', desc: 'Pindai kode QR dari aplikasi bank atau e-wallet apa pun', disabled: false },
   { id: 'cod', label: 'Bayar di tempat (COD)', desc: multiSeller ? 'Tidak tersedia untuk pesanan dari lebih dari satu penjual' : 'Bayar tunai ke kurir saat paket tiba', disabled: multiSeller },
 ];
+
+/** Pesanan ditolak server karena data (bukan gangguan jaringan) — tidak boleh di-fallback ke lokal. */
+class OrderRejected extends Error {}
 
 export const CHECKOUT_STEPS = ['Pengiriman', 'Pembayaran', 'Tinjau dan bayar'];
 
@@ -65,20 +60,23 @@ export const checkoutService = {
    */
   async placeOrder(groups: CartGroup[], c: CheckoutForm, buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
     try {
-      const formattedGroups = groups.map((g) => ({
-        ...g,
-        shipCost: shipFor(g, c).cost,
-      }));
+      // Server menghitung ulang harga, ongkir, dan penjual dari DB; pembeli diambil dari sesi.
+      const payload = {
+        groups: groups.map((g) => ({ sid: g.sid, items: g.items.map((it) => ({ p: { id: it.p.id }, qty: it.qty })) })),
+        checkoutForm: c,
+      };
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ groups: formattedGroups, checkoutForm: c, buyerId }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (res.ok && data.ok) {
-        const { orders, payment } = data;
-        const ids = orders.map((o: Order) => o.id);
+        const orders: Order[] = data.orders;
+        const payment: Payment | null = data.payment;
+        const ids = orders.map((o) => o.id);
         dbPatch((s) => ({ orders: [...orders, ...s.orders] }));
+        if (payment) dbPatch((s) => ({ payments: [payment, ...s.payments.filter((p) => p.id !== payment.id)] }));
         await cartService.clear();
         if (c.pay === 'cod') {
           dbPatch(() => ({ lastSuccess: { title: 'Pesanan dibuat', text: 'Bayar tunai ke kurir saat paket tiba. Penjual sudah diberi tahu dan mulai mengemas pesananmu.', orderIds: ids } }));
@@ -86,7 +84,13 @@ export const checkoutService = {
         }
         return { orders, payment };
       }
-    } catch {
+      // Ditolak server karena data (stok habis, produk tidak tersedia, dst.) → tampilkan, jangan buat pesanan lokal.
+      if (res.status === 400 || res.status === 409) {
+        toast(data.error || 'Pesanan belum bisa dibuat. Periksa keranjangmu.', { kind: 'warn' });
+        throw new OrderRejected(data.error || 'order-rejected');
+      }
+    } catch (e) {
+      if (e instanceof OrderRejected) throw e;
       // Fallback lokal jika terjadi gangguan jaringan
     }
 

@@ -1,77 +1,61 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import type { SellerProfile } from '@/types/user';
+import { CITIES } from '@/lib/data';
+import { bankSchema, shopInfoSchema } from '@/lib/validation';
+import { shopSelect, toShop } from '@/lib/server/account';
+import { fail, handleError, parseBody } from '@/lib/server/http';
+import { requireUser } from '@/lib/server/session';
 
+const NAME_TAKEN = 'Nama toko ini sudah dipakai. Coba variasi lain.';
+
+/** Toko milik pemilik sesi (null bila belum punya). */
 export async function GET(req: NextRequest) {
+  const session = await requireUser(req);
+  if (session instanceof NextResponse) return session;
   try {
-    const uid = req.nextUrl.searchParams.get('userId') || req.cookies.get('rupa_uid')?.value;
-    if (!uid) {
-      return NextResponse.json({ ok: false, error: 'User ID diperlukan' }, { status: 400 });
-    }
-
-    const shop = await prisma.sellerProfile.findUnique({
-      where: { userId: uid },
-    });
-
-    return NextResponse.json({ ok: true, shop });
+    const shop = await prisma.sellerProfile.findUnique({ where: { userId: session.uid }, select: shopSelect });
+    return NextResponse.json({ ok: true, shop: shop ? toShop(shop, true) : null });
   } catch (error) {
-    console.error('Get shop error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal mengambil data toko' }, { status: 500 });
+    return handleError('shop:get', error, 'Gagal mengambil data toko');
   }
 }
 
+const postSchema = z.object({
+  name: shopInfoSchema.shape.name,
+  city: z.string().refine((c) => CITIES.includes(c), 'Pilih kota asal pengiriman.'),
+  desc: z.string().trim().max(160, 'Deskripsi maksimal 160 karakter.').optional().default(''),
+  bank: bankSchema.shape.bank.max(40),
+  acct: bankSchema.shape.acct,
+  holder: bankSchema.shape.holder.max(80),
+});
+
+/** Buka toko untuk pemilik sesi (userId di body diabaikan). */
 export async function POST(req: NextRequest) {
+  const session = await requireUser(req);
+  if (session instanceof NextResponse) return session;
   try {
-    const { userId, name, city, desc, bank, acct, holder } = await req.json();
+    const body = await parseBody(req, postSchema);
+    if (body instanceof NextResponse) return body;
 
-    if (!userId || !name || !bank || !acct || !holder) {
-      return NextResponse.json({ ok: false, error: 'Formulir buka toko belum lengkap' }, { status: 400 });
-    }
+    const user = await prisma.user.findUnique({ where: { id: session.uid }, select: { role: true, shop: { select: { id: true } } } });
+    if (!user) return fail(401, 'Masuk dulu untuk melanjutkan.');
+    if (user.role === 'admin') return fail(403, 'Akun admin tidak dapat membuka toko.');
+    if (user.shop) return fail(409, 'Kamu sudah punya toko.');
 
-    const existingShop = await prisma.sellerProfile.findFirst({
-      where: {
-        name: {
-          equals: name.trim(),
-        },
-      },
-    });
-
-    if (existingShop) {
-      return NextResponse.json({ ok: false, error: 'Nama toko ini sudah dipakai. Coba variasi lain.' }, { status: 409 });
-    }
+    // SQLite: bandingkan nama tanpa memperhatikan huruf besar/kecil.
+    const lower = body.name.toLowerCase();
+    const names = await prisma.sellerProfile.findMany({ select: { name: true } });
+    if (names.some((s) => s.name.toLowerCase() === lower)) return fail(409, NAME_TAKEN);
 
     const shop = await prisma.sellerProfile.create({
-      data: {
-        userId,
-        name: name.trim(),
-        city: city || 'Bandung',
-        desc: desc?.trim() || '',
-        bank,
-        acct: acct.replace(/[\s-]/g, ''),
-        holder: holder.trim(),
-        status: 'pending',
-        note: '',
-        rating: 0,
-        nrev: 0,
-        resp: '± 1 jam',
-        accepts: '',
-      },
+      data: { userId: session.uid, name: body.name, city: body.city, desc: body.desc, bank: body.bank, acct: body.acct, holder: body.holder, status: 'pending' },
+      select: shopSelect,
     });
-
-    const resShop: SellerProfile = {
-      name: shop.name,
-      city: shop.city,
-      desc: shop.desc,
-      bank: shop.bank,
-      acct: shop.acct,
-      holder: shop.holder,
-      status: shop.status as any,
-      note: shop.note,
-    };
-
-    return NextResponse.json({ ok: true, shop: resShop });
+    return NextResponse.json({ ok: true, shop: toShop(shop, true) });
   } catch (error) {
-    console.error('Open shop error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal membuka toko' }, { status: 500 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return fail(409, NAME_TAKEN);
+    return handleError('shop:post', error, 'Gagal membuka toko');
   }
 }

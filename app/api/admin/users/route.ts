@@ -1,68 +1,41 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { accountSelect, toAccount } from '@/lib/server/account';
+import { fail, handleError, parseBody } from '@/lib/server/http';
+import { requireAdmin } from '@/lib/server/session';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const admin = await requireAdmin(req);
+  if (admin instanceof NextResponse) return admin;
   try {
-    const users = await prisma.user.findMany({
-      include: {
-        shop: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    const accounts = users.map((u) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      phone: u.phone,
-      role: u.role,
-      status: u.status,
-      joined: u.joined,
-      shop: u.shop
-        ? {
-            name: u.shop.name,
-            city: u.shop.city,
-            desc: u.shop.desc,
-            bank: u.shop.bank,
-            acct: u.shop.acct,
-            holder: u.shop.holder,
-            status: u.shop.status,
-            note: u.shop.note,
-          }
-        : null,
-    }));
-
-    return NextResponse.json({ ok: true, accounts });
+    const users = await prisma.user.findMany({ select: accountSelect, orderBy: { createdAt: 'desc' } });
+    // Admin hanya melihat nomor rekening yang disamarkan.
+    return NextResponse.json({ ok: true, accounts: users.map((u) => toAccount(u, false)) });
   } catch (error) {
-    console.error('Get users error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal mengambil data pengguna' }, { status: 500 });
+    return handleError('admin/users:get', error, 'Gagal mengambil data pengguna');
   }
 }
 
+const patchSchema = z.object({
+  userId: z.string().min(1).max(64),
+  status: z.enum(['aktif', 'diblokir'], 'Status akun tidak valid.'),
+});
+
 export async function PATCH(req: NextRequest) {
+  const admin = await requireAdmin(req);
+  if (admin instanceof NextResponse) return admin;
   try {
-    const { userId, status } = await req.json();
+    const body = await parseBody(req, patchSchema);
+    if (body instanceof NextResponse) return body;
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
+    const user = await prisma.user.findUnique({ where: { id: body.userId }, select: { id: true, role: true } });
+    if (!user) return fail(404, 'Pengguna tidak ditemukan');
+    if (user.role === 'admin' && body.status === 'diblokir') return fail(400, 'Admin tidak dapat diblokir');
 
-    if (!user) {
-      return NextResponse.json({ ok: false, error: 'Pengguna tidak ditemukan' }, { status: 404 });
-    }
-
-    if (user.role === 'admin' && status === 'diblokir') {
-      return NextResponse.json({ ok: false, error: 'Admin tidak dapat diblokir' }, { status: 400 });
-    }
-
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: { status },
-    });
-
-    return NextResponse.json({ ok: true, user: updated });
+    const updated = await prisma.user.update({ where: { id: body.userId }, data: { status: body.status }, select: accountSelect });
+    return NextResponse.json({ ok: true, user: toAccount(updated, false) });
   } catch (error) {
-    console.error('Update user status error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal memperbarui status pengguna' }, { status: 500 });
+    return handleError('admin/users:patch', error, 'Gagal memperbarui status pengguna');
   }
 }

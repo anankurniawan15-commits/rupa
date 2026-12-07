@@ -1,38 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import type { CategoryKey, ConditionKey, MaterialKey, Product } from '@/types/product';
-
-function formatProduct(p: any): Product {
-  return {
-    id: p.id,
-    title: p.title,
-    price: p.price,
-    seller: p.sellerId,
-    cat: p.cat as CategoryKey,
-    type: p.type,
-    mats: JSON.parse(p.mats || '[]') as MaterialKey[],
-    matShort: p.matShort,
-    cond: p.cond as ConditionKey,
-    origin: p.origin,
-    originShort: p.originShort,
-    made: p.made,
-    finished: p.finished,
-    comp: p.comp,
-    dims: p.dims,
-    care: p.care,
-    note: p.note,
-    stock: p.stock,
-    sold: p.sold,
-    rating: p.rating,
-    nrev: p.nrev,
-    date: p.date,
-    img: p.img,
-    gallery: JSON.parse(p.gallery || '[]'),
-    ph: p.ph,
-    uses: JSON.parse(p.uses || '[]'),
-    kw: p.kw,
-  };
-}
+import { CATEGORIES, CONDITIONS, MATERIALS } from '@/lib/data';
+import { fail, handleError, parseBody } from '@/lib/server/http';
+import { listingId as newListingId } from '@/lib/server/ids';
+import { formatProduct, safeImg } from '@/lib/server/product';
+import { getSession, requireUser } from '@/lib/server/session';
+import type { CategoryKey, ConditionKey, MaterialKey } from '@/types/product';
 
 export async function GET(req: NextRequest) {
   try {
@@ -49,73 +24,49 @@ export async function GET(req: NextRequest) {
     const seller = sp.get('penjual') || sp.get('seller') || '';
     const includeHidden = sp.get('includeHidden') === 'true';
 
-    const where: any = {};
-    if (!includeHidden) {
-      where.hidden = false;
-    }
-    if (cat) {
-      where.cat = cat;
-    }
-    if (seller) {
-      where.sellerId = seller;
-    }
-    if (avail) {
-      where.stock = { gt: 0 };
-    }
-    if (price === 'lt100') {
-      where.price = { lt: 100000 };
-    } else if (price === '100-200') {
-      where.price = { gte: 100000, lte: 200000 };
-    } else if (price === 'gt200') {
-      where.price = { gt: 200000 };
+    if (includeHidden) {
+      const session = await getSession(req);
+      if (!session) return fail(401, 'Masuk dulu untuk melanjutkan.');
+      if (session.role !== 'admin') return fail(403, 'Kamu tidak punya akses ke halaman ini.');
     }
 
-    let orderBy: any = undefined;
-    if (sort === 'new') {
-      orderBy = { date: 'desc' };
-    } else if (sort === 'asc') {
-      orderBy = { price: 'asc' };
-    } else if (sort === 'desc') {
-      orderBy = { price: 'desc' };
-    } else if (sort === 'pop') {
-      orderBy = { sold: 'desc' };
-    }
+    const where: Prisma.ProductWhereInput = {};
+    if (!includeHidden) where.hidden = false;
+    if (cat) where.cat = cat;
+    if (seller) where.sellerId = seller;
+    if (avail) where.stock = { gt: 0 };
+    if (price === 'lt100') where.price = { lt: 100000 };
+    else if (price === '100-200') where.price = { gte: 100000, lte: 200000 };
+    else if (price === 'gt200') where.price = { gt: 200000 };
 
-    const rawProducts = await prisma.product.findMany({
-      where,
-      orderBy,
-    });
+    let orderBy: Prisma.ProductOrderByWithRelationInput | undefined;
+    if (sort === 'new') orderBy = { date: 'desc' };
+    else if (sort === 'asc') orderBy = { price: 'asc' };
+    else if (sort === 'desc') orderBy = { price: 'desc' };
+    else if (sort === 'pop') orderBy = { sold: 'desc' };
 
-    let products = rawProducts.map(formatProduct);
+    let products = (await prisma.product.findMany({ where, orderBy })).map(formatProduct);
 
-    // Filter in-memory for array fields / search relevance / city / seller rating
-    if (mats.length > 0) {
-      products = products.filter((p) => p.mats.some((m) => mats.includes(m)));
-    }
-    if (conds.length > 0) {
-      products = products.filter((p) => conds.includes(p.cond));
-    }
+    if (mats.length > 0) products = products.filter((p) => p.mats.some((m) => mats.includes(m)));
+    if (conds.length > 0) products = products.filter((p) => conds.includes(p.cond));
 
-    // City & seller rating filter
+    // Lokasi & rating dari profil toko penjual (penjual katalog di-seed sebagai User + SellerProfile).
     if (city || r47) {
-      const sellers = await prisma.sellerProfile.findMany();
+      const sellers = await prisma.sellerProfile.findMany({
+        where: { userId: { in: [...new Set(products.map((p) => p.seller))] } },
+        select: { userId: true, city: true, rating: true },
+      });
       const sellerMap = new Map(sellers.map((s) => [s.userId, s]));
-      if (city) {
-        products = products.filter((p) => sellerMap.get(p.seller)?.city === city);
-      }
-      if (r47) {
-        products = products.filter((p) => (sellerMap.get(p.seller)?.rating || 0) >= 4.7);
-      }
+      if (city) products = products.filter((p) => sellerMap.get(p.seller)?.city === city);
+      if (r47) products = products.filter((p) => (sellerMap.get(p.seller)?.rating || 0) >= 4.7);
     }
 
-    // Keyword search scoring
     if (q) {
       const tokens = q.split(/\s+/).filter(Boolean);
       products = products
         .map((p) => {
           const haystack = `${p.title} ${p.kw} ${p.matShort} ${p.cat} ${p.uses.join(' ')}`.toLowerCase();
-          const score = tokens.filter((t) => haystack.includes(t)).length;
-          return { p, score };
+          return { p, score: tokens.filter((t) => haystack.includes(t)).length };
         })
         .filter((x) => x.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -124,69 +75,84 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ ok: true, products });
   } catch (error) {
-    console.error('Get products error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal mengambil katalog produk' }, { status: 500 });
+    return handleError('products:get', error, 'Gagal mengambil katalog produk');
   }
 }
 
+const catKeys = Object.keys(CATEGORIES) as [CategoryKey, ...CategoryKey[]];
+const condKeys = Object.keys(CONDITIONS) as [ConditionKey, ...ConditionKey[]];
+const matKeys = Object.keys(MATERIALS) as [MaterialKey, ...MaterialKey[]];
+const text = (max: number) => z.string().trim().max(max).optional();
+
+const createSchema = z.object({
+  title: z.string().trim().min(1, 'Data produk belum lengkap').max(120, 'Judul maksimal 120 karakter.'),
+  price: z.number().int().min(1000, 'Harga minimal Rp1.000.').max(100_000_000),
+  stock: z.number().int().min(0).max(9999),
+  cat: z.enum(catKeys).optional(),
+  type: text(60),
+  mats: z.array(z.enum(matKeys)).max(6).optional(),
+  matShort: text(120),
+  cond: z.enum(condKeys).optional(),
+  origin: text(1000),
+  dims: text(200),
+  care: text(500),
+  note: text(1000),
+  img: z.string().max(5000).nullable().optional(),
+  ph: z.enum(['wood', 'plastic', 'textile', 'rubber', 'metal', 'screen']).nullable().optional(),
+});
+
+/** Penjual (pemilik toko terverifikasi) menerbitkan produk ke katalog + listing dashboard. */
 export async function POST(req: NextRequest) {
+  const session = await requireUser(req);
+  if (session instanceof NextResponse) return session;
   try {
-    const body = await req.json();
-    const { title, price, stock, cat, type, mats, matShort, cond, origin, dims, care, note, img, ph, ownerId } = body;
+    const body = await parseBody(req, createSchema);
+    if (body instanceof NextResponse) return body;
 
-    if (!title || price === undefined || stock === undefined) {
-      return NextResponse.json({ ok: false, error: 'Data produk belum lengkap' }, { status: 400 });
-    }
+    const shop = await prisma.sellerProfile.findUnique({ where: { userId: session.uid }, select: { status: true } });
+    if (!shop) return fail(403, 'Buka toko dulu untuk mulai berjualan.');
+    if (shop.status !== 'verified') return fail(403, 'Toko kamu masih menunggu verifikasi admin.');
 
+    const img = safeImg(body.img);
     const id = 'P-' + Date.now();
-    const product = await prisma.product.create({
-      data: {
-        id,
-        title,
-        price: Number(price),
-        stock: Number(stock),
-        sellerId: ownerId || 'dinda',
-        cat: cat || 'lainnya',
-        type: type || 'Karya Upcycle',
-        mats: JSON.stringify(mats || ['kain']),
-        matShort: matShort || 'Material upcycle',
-        cond: cond || 'baru',
-        origin: origin || 'Lokal',
-        originShort: 'Lokal',
-        made: 'Tangan',
-        finished: 'Koleksi baru',
-        comp: '100% Upcycle',
-        dims: dims || 'Standar',
-        care: care || 'Cuci lembut',
-        note: note || '',
-        date: Math.floor(Date.now() / 1000),
-        img: img || null,
-        gallery: JSON.stringify(img ? [img] : []),
-        ph: ph || null,
-        uses: JSON.stringify([]),
-        kw: title.toLowerCase(),
-      },
+    const lid = newListingId();
+    const product = await prisma.$transaction(async (tx) => {
+      const p = await tx.product.create({
+        data: {
+          id,
+          title: body.title,
+          price: body.price,
+          stock: body.stock,
+          sellerId: session.uid,
+          cat: body.cat || 'lainnya',
+          type: body.type || 'Karya Upcycle',
+          mats: JSON.stringify(body.mats?.length ? body.mats : ['kain']),
+          matShort: body.matShort || 'Material upcycle',
+          cond: body.cond || 'baru',
+          origin: body.origin || 'Lokal',
+          originShort: 'Lokal',
+          made: 'Tangan',
+          finished: 'Koleksi baru',
+          comp: '100% Upcycle',
+          dims: body.dims || 'Standar',
+          care: body.care || 'Cuci lembut',
+          note: body.note || '',
+          date: Math.floor(Date.now() / 1000),
+          img,
+          gallery: JSON.stringify(img ? [img] : []),
+          ph: body.ph ?? null,
+          uses: JSON.stringify([]),
+          kw: body.title.toLowerCase(),
+        },
+      });
+      await tx.listing.create({
+        data: { id: lid, ownerId: session.uid, title: body.title, price: body.price, stock: body.stock, status: 'aktif', img, ph: body.ph ?? null },
+      });
+      return p;
     });
 
-    // Also record in seller's listings
-    const listingId = 'L' + Date.now();
-    await prisma.listing.create({
-      data: {
-        id: listingId,
-        ownerId: ownerId || 'dinda',
-        title,
-        price: Number(price),
-        stock: Number(stock),
-        status: 'aktif',
-        views: 0,
-        img: img || null,
-        ph: ph || null,
-      },
-    });
-
-    return NextResponse.json({ ok: true, product: formatProduct(product), listingId });
+    return NextResponse.json({ ok: true, product: formatProduct(product), listingId: lid });
   } catch (error) {
-    console.error('Create product error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal menyimpan produk' }, { status: 500 });
+    return handleError('products:post', error, 'Gagal menyimpan produk');
   }
 }

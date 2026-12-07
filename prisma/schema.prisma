@@ -28,6 +28,7 @@ model User {
   disputes      Dispute[]
   cartItems     CartItem[]
   wishlists     WishlistItem[]
+  chatMessages  ChatMessage[]
 }
 
 model SellerProfile {
@@ -261,9 +262,14 @@ model WishlistItem {
 
 model ChatMessage {
   id        String   @id @default(cuid())
-  threadKey String   // e.g. "laras"
-  from      String   // "me" | "them"
+  /// Pemilik percakapan (pengguna yang masuk). Thread = (userId, threadKey).
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  threadKey String   // e.g. "laras" atau "buyer-UPL-2610-0457"
+  from      String   // "me" | "them" (relatif terhadap userId)
   text      String
   time      String
   createdAt DateTime @default(now())
+
+  @@index([userId, threadKey])
 }

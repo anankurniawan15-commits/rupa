@@ -1,121 +1,79 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
-import type { Payment } from '@/types/payment';
+import { ApiError, fail, handleError, parseBody } from '@/lib/server/http';
+import { formatPayment, restoreStock, SELLER_CANCELLED } from '@/lib/server/order';
+import { requireUser, type Session } from '@/lib/server/session';
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+type Ctx = { params: Promise<{ id: string }> };
+
+/** Tagihan + pemeriksaan akses: pembeli pemilik pesanan, atau admin. */
+async function loadOwned(id: string, session: Session) {
+  const payment = await prisma.payment.findUnique({ where: { id }, include: { orders: { select: { id: true, buyerId: true } } } });
+  if (!payment) return null;
+  const owner = payment.orders.length > 0 && payment.orders.every((o) => o.buyerId === session.uid);
+  if (!owner && session.role !== 'admin') return null;
+  return payment;
+}
+
+export async function GET(req: NextRequest, { params }: Ctx) {
+  const session = await requireUser(req);
+  if (session instanceof NextResponse) return session;
   try {
     const { id } = await params;
-    const payment = await prisma.payment.findUnique({
-      where: { id },
-      include: {
-        orders: true,
-      },
-    });
-
-    if (!payment) {
-      return NextResponse.json({ ok: false, error: 'Tagihan tidak ditemukan' }, { status: 404 });
-    }
-
-    const resPayment: Payment = {
-      id: payment.id,
-      orderIds: payment.orders.map((o) => o.id),
-      amount: payment.amount,
-      method: payment.method as any,
-      bank: payment.bank,
-      wallet: payment.wallet,
-      va: payment.va,
-      createdAt: Number(payment.createdAt),
-      deadline: Number(payment.deadline),
-      status: payment.status as any,
-    };
-
-    return NextResponse.json({ ok: true, payment: resPayment });
+    const payment = await loadOwned(id, session);
+    if (!payment) return fail(404, 'Tagihan tidak ditemukan');
+    return NextResponse.json({ ok: true, payment: formatPayment(payment, payment.orders.map((o) => o.id)) });
   } catch (error) {
-    console.error('Get payment error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal mengambil tagihan' }, { status: 500 });
+    return handleError('payments/[id]:get', error, 'Gagal mengambil tagihan');
   }
 }
 
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+const patchSchema = z.object({ status: z.enum(['paid', 'expired'], 'Status tidak valid') });
+
+const payLabel = (p: { method: string; bank: string; wallet: string }) =>
+  p.method === 'va' ? 'Virtual account ' + p.bank : p.method === 'qris' ? 'QRIS' : 'E-wallet ' + p.wallet;
+
+/**
+ * Simulasi hasil pembayaran (TODO: diganti webhook payment gateway + verifikasi tanda tangan).
+ * Hanya dari "pending"; semua perubahan dalam satu transaksi yang dijaga updateMany.
+ */
+export async function PATCH(req: NextRequest, { params }: Ctx) {
+  const session = await requireUser(req);
+  if (session instanceof NextResponse) return session;
   try {
     const { id } = await params;
-    const body = await req.json();
-    const { status } = body; // 'paid' | 'expired'
+    const body = await parseBody(req, patchSchema);
+    if (body instanceof NextResponse) return body;
 
-    const payment = await prisma.payment.findUnique({
-      where: { id },
-      include: {
-        orders: {
-          include: {
-            items: true,
-          },
-        },
-      },
+    const payment = await loadOwned(id, session);
+    if (!payment) return fail(404, 'Tagihan tidak ditemukan');
+    if (body.status === 'paid' && Date.now() > Number(payment.deadline)) return fail(409, 'Batas waktu pembayaran sudah lewat.');
+
+    await prisma.$transaction(async (tx) => {
+      const claim = await tx.payment.updateMany({ where: { id, status: 'pending' }, data: { status: body.status } });
+      if (claim.count === 0) throw new ApiError(409, 'Tagihan ini sudah tidak aktif.');
+
+      for (const o of payment.orders) {
+        if (body.status === 'paid') {
+          // Hanya pesanan yang masih menunggu; SellerOrder tetap "baru" (siap diterima penjual).
+          await tx.order.updateMany({ where: { id: o.id, status: 'menunggu' }, data: { status: 'dikemas', note: 'Dibayar lewat ' + payLabel(payment) + '.' } });
+        } else {
+          const r = await tx.order.updateMany({
+            where: { id: o.id, status: 'menunggu' },
+            data: { status: 'dibatalkan', note: 'Dibatalkan otomatis karena batas waktu pembayaran habis. Stok dikembalikan ke penjual.' },
+          });
+          if (r.count > 0) {
+            const items = await tx.orderItem.findMany({ where: { orderId: o.id }, select: { productId: true, qty: true } });
+            await restoreStock(tx, items);
+            await tx.sellerOrder.updateMany({ where: { id: o.id }, data: { status: SELLER_CANCELLED } });
+          }
+        }
+      }
     });
 
-    if (!payment) {
-      return NextResponse.json({ ok: false, error: 'Tagihan tidak ditemukan' }, { status: 404 });
-    }
-
-    if (status === 'paid') {
-      await prisma.$transaction(async (tx) => {
-        await tx.payment.update({
-          where: { id },
-          data: { status: 'paid' },
-        });
-
-        for (const order of payment.orders) {
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: 'dikemas' },
-          });
-
-          // Update seller order if exists
-          await tx.sellerOrder.updateMany({
-            where: { id: order.id },
-            data: { status: 'dikemas' },
-          });
-        }
-      });
-
-      return NextResponse.json({ ok: true, status: 'paid' });
-    }
-
-    if (status === 'expired') {
-      await prisma.$transaction(async (tx) => {
-        await tx.payment.update({
-          where: { id },
-          data: { status: 'expired' },
-        });
-
-        for (const order of payment.orders) {
-          // Restore stock
-          for (const item of order.items) {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: {
-                stock: { increment: item.qty },
-                sold: { decrement: item.qty },
-              },
-            });
-          }
-
-          await tx.order.update({
-            where: { id: order.id },
-            data: {
-              status: 'dibatalkan',
-              note: 'Pembayaran kedaluwarsa. Pesanan dibatalkan otomatis.',
-            },
-          });
-        }
-      });
-
-      return NextResponse.json({ ok: true, status: 'expired' });
-    }
-
-    return NextResponse.json({ ok: false, error: 'Status tidak valid' }, { status: 400 });
+    return NextResponse.json({ ok: true, status: body.status });
   } catch (error) {
-    console.error('Update payment error:', error);
-    return NextResponse.json({ ok: false, error: 'Gagal memproses pembayaran' }, { status: 500 });
+    return handleError('payments/[id]:patch', error, 'Gagal memproses pembayaran');
   }
 }

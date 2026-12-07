@@ -1,34 +1,44 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { NextResponse, type NextRequest } from 'next/server';
 import bcrypt from 'bcryptjs';
+import { timingSafeEqual } from 'node:crypto';
+import { prisma } from '@/lib/prisma';
+import { OTP_DEMO } from '@/lib/data';
+import { BCRYPT_ROUNDS, serverResetSchema } from '@/lib/server/auth';
+import { clientIp, fail, handleError, parseBody, rateLimit } from '@/lib/server/http';
+
+const NEUTRAL = 'Jika email terdaftar, kata sandi sudah diatur ulang. Silakan masuk dengan kata sandi baru.';
+const WRONG_CODE = 'Kode salah atau sudah kedaluwarsa.';
+
+/**
+ * TODO(OTP nyata): simpan kode acak + kedaluwarsa per email (tabel / KV) saat requestReset,
+ * kirim lewat email, lalu bandingkan di sini dan hapus setelah dipakai. Sekarang memakai kode demo.
+ */
+function codeMatches(code: string): boolean {
+  const a = Buffer.from(code);
+  const b = Buffer.from(String(OTP_DEMO));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const { email, newPassword } = await req.json();
+    const ip = clientIp(req);
+    const ipLimited = rateLimit('resetIp', ip);
+    if (ipLimited) return ipLimited;
 
-    if (!email || !newPassword) {
-      return NextResponse.json({ ok: false, error: 'Email dan kata sandi baru wajib diisi.' }, { status: 400 });
-    }
+    const body = await parseBody(req, serverResetSchema);
+    if (body instanceof NextResponse) return body;
 
-    const cleanEmail = email.toLowerCase().trim();
-    const user = await prisma.user.findUnique({
-      where: { email: cleanEmail },
-    });
+    const limited = rateLimit('reset', `${ip}|${body.email}`);
+    if (limited) return limited;
 
-    if (!user) {
-      // Netral, tidak membocorkan keberadaan email
-      return NextResponse.json({ ok: true, message: 'Kata sandi berhasil diatur ulang.' });
-    }
+    // Kode salah ditolak sama persis apa pun emailnya → tidak membocorkan keberadaan akun.
+    if (!codeMatches(body.code)) return fail(400, WRONG_CODE);
 
-    const hashedPassword = bcrypt.hashSync(newPassword, 10);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { password: hashedPassword },
-    });
+    const hash = await bcrypt.hash(body.newPassword, BCRYPT_ROUNDS);
+    await prisma.user.updateMany({ where: { email: body.email }, data: { password: hash } });
 
-    return NextResponse.json({ ok: true, message: 'Kata sandi berhasil diatur ulang.' });
+    return NextResponse.json({ ok: true, message: NEUTRAL });
   } catch (error) {
-    console.error('Reset password error:', error);
-    return NextResponse.json({ ok: false, error: 'Terjadi kesalahan pada server.' }, { status: 500 });
+    return handleError('auth/reset-password', error);
   }
 }
