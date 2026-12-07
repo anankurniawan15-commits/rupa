@@ -1,5 +1,7 @@
 'use client';
+import { Icon } from '@/components/ui/Icon';
 import { Tag } from '@/components/ui/Chip';
+import type { ListingAiMeta } from '@/types/ai';
 
 /** Skeleton saat AI menyusun saran. */
 export function AiSkeleton({ widths }: { widths: string[] }) {
@@ -10,19 +12,93 @@ export function AiSkeleton({ widths }: { widths: string[] }) {
   );
 }
 
-/** Daftar saran judul AI (klik untuk memakai). */
-export function TitleSuggestions({ titles, onPick }: { titles: string[]; onPick: (t: string) => void }) {
-  if (!titles.length) return null;
+/** Daftar saran judul AI + output Gate CRISP-DM (`listing.py` terbaru). */
+export function TitleSuggestions({
+  primaryTitle,
+  titles,
+  recCat,
+  tagSugs = [],
+  aiMeta,
+  onPick,
+}: {
+  primaryTitle?: string;
+  titles: string[];
+  recCat?: string;
+  tagSugs?: string[];
+  aiMeta?: ListingAiMeta | null;
+  onPick: (t: string) => void;
+}) {
+  if (!titles.length && !primaryTitle) return null;
+  const safetyWarnings = aiMeta?.safety_warnings || [];
+  const claimWarnings = aiMeta?.claim_warnings || [];
+  const needsClaimReview = Boolean(aiMeta?.needs_claim_review ?? (safetyWarnings.length || claimWarnings.length));
+  const priceStatus = aiMeta?.price_reference_status || 'Membutuhkan minimal 3 listing pembanding valid.';
+
   return (
-    <div className="col gap-8">
-      <p className="row gap-8 center"><Tag kind="ai">Saran AI</Tag><span className="fine">Pilih satu, lalu ubah sesukamu.</span></p>
-      <div className="sugg-list">
-        {titles.map((t) => (
-          <button key={t} type="button" className="sugg-item" onClick={() => onPick(t)}>
-            <span>{t}</span><span className="use">Pakai</span>
-          </button>
-        ))}
+    <div className="conf col gap-12" aria-label="Hasil AI Listing">
+      <div className="row gap-8 wrapf center">
+        <Tag kind="ai">{aiMeta?.text_provider ? `AI Listing · ${aiMeta.text_provider}` : 'Saran AI Listing'}</Tag>
+        {aiMeta?.text_model ? <span className="tag tag-est">{aiMeta.text_model}</span> : null}
+        {aiMeta?.crisp_dm_version ? <span className="tag tag-est">{aiMeta.crisp_dm_version}</span> : null}
+        <span className={needsClaimReview ? 'tag tag-warn' : 'tag tag-data'}>
+          {needsClaimReview ? 'Perlu tinjau klaim/keamanan' : 'Lolos Claim & Safety Gate'}
+        </span>
       </div>
+
+      {primaryTitle ? (
+        <div className="col gap-8">
+          <span className="fine"><b>Judul utama disarankan</b></span>
+          <button type="button" className="sugg-item" onClick={() => onPick(primaryTitle)}>
+            <span><b>{primaryTitle}</b></span><span className="use">Pakai</span>
+          </button>
+        </div>
+      ) : null}
+
+      {titles.length ? (
+        <div className="col gap-8">
+          <span className="fine">Alternatif judul ({titles.length}): klik untuk memakai lalu sesuaikan.</span>
+          <div className="sugg-list">
+            {titles.map((t) => (
+              <button key={t} type="button" className="sugg-item" onClick={() => onPick(t)}>
+                <span>{t}</span><span className="use">Pakai</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {recCat || tagSugs.length ? (
+        <div className="row gap-8 wrapf center">
+          {recCat ? <span className="fine">Kategori: <b>{recCat}</b></span> : null}
+          {tagSugs.length ? (
+            <span className="fine">Tag material: <b>{tagSugs.join(', ')}</b></span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {safetyWarnings.length ? (
+        <div className="warn-box" role="status">
+          <Icon name="warn" />
+          <div>
+            <b>Safety Gate</b>
+            <ul>{safetyWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+          </div>
+        </div>
+      ) : null}
+
+      {claimWarnings.length ? (
+        <div className="warn-box" role="status">
+          <Icon name="warn" />
+          <div>
+            <b>Claim Review Gate</b>
+            <ul>{claimWarnings.map((c) => <li key={c.phrase}><b>{c.phrase}</b> — {c.why}</li>)}</ul>
+          </div>
+        </div>
+      ) : null}
+
+      <p className="fine">
+        <b>Price Comparables Gate:</b> {priceStatus}
+      </p>
     </div>
   );
 }

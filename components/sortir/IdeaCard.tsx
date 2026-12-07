@@ -10,7 +10,12 @@ export function IdeaCard({ idea, n, open, onToggle, onSave }: { idea: SortirIdea
   const rel = getProduct(idea.rel);
   return (
     <article className="idea">
-      <p className="idea-n">Ide {n}</p>
+      <div className="row gap-8 wrapf center" style={{ justifyContent: 'space-between' }}>
+        <p className="idea-n" style={{ margin: 0 }}>Ide {n}</p>
+        {typeof idea.matchScore === 'number' ? (
+          <span className="tag tag-data">Kecocokan {idea.matchScore}%</span>
+        ) : null}
+      </div>
       <h3>{idea.name}</h3>
       <p className="muted" style={{ fontSize: 14.5 }}>{idea.out}</p>
       <dl className="meta-grid">

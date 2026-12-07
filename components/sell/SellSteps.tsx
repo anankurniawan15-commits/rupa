@@ -21,9 +21,25 @@ export function StepTitle({ form, ui, setUi, setField }: StepProps) {
   const e = ui.errors;
   const suggest = async () => {
     if (form.draft.trim().length < 15) { setUi((u) => ({ errors: { ...u.errors, draft: 'Tulis cerita produk minimal 15 karakter supaya AI punya bahan.' } })); return; }
-    setUi((u) => ({ titleLoading: true, titleSugs: [], errors: { ...u.errors, draft: '' } }));
-    const r = await listingAssistService.suggestTitles(form.draft, form.matOrigin, form.tags);
-    setUi({ titleLoading: false, recCat: r.recCat, titleSugs: r.titles, tagSugs: r.tags });
+    setUi((u) => ({ titleLoading: true, titlePrimary: '', titleSugs: [], errors: { ...u.errors, draft: '' } }));
+    const r = await listingAssistService.suggestTitles(form.draft, form.matOrigin, form.tags, form.price);
+    setUi({
+      titleLoading: false,
+      recCat: r.recCat,
+      titlePrimary: r.title || r.titles[0] || '',
+      titleSugs: r.titles,
+      tagSugs: r.tags,
+      aiMeta: {
+        safety_warnings: r.safety_warnings || [],
+        claim_warnings: r.claim_warnings || [],
+        needs_claim_review: r.needs_claim_review,
+        price_comparisons: r.price_comparisons || [],
+        price_reference_status: r.price_reference_status,
+        text_provider: r.text_provider,
+        text_model: r.text_model,
+        crisp_dm_version: r.crisp_dm_version,
+      },
+    });
   };
   return (
     <div className="col gap-24">
@@ -37,7 +53,14 @@ export function StepTitle({ form, ui, setUi, setField }: StepProps) {
         </div>
       </div>
       {ui.titleLoading ? <AiSkeleton widths={['80%', '65%', '72%']} /> : null}
-      <TitleSuggestions titles={ui.titleSugs} onPick={(t) => setField('title', t)} />
+      <TitleSuggestions
+        primaryTitle={ui.titlePrimary}
+        titles={ui.titleSugs}
+        recCat={ui.recCat}
+        tagSugs={ui.tagSugs}
+        aiMeta={ui.aiMeta}
+        onPick={(t) => setField('title', t)}
+      />
       <div className="field">
         <div className="row between"><label className="lbl" htmlFor="sl-title">Judul produk</label><span className="fine">{form.title.length}/70</span></div>
         <input id="sl-title" className={inputCls(e.title)} aria-invalid={!!e.title || undefined} maxLength={70} value={form.title} onChange={(ev) => setField('title', ev.target.value)} placeholder="Jenis produk + material asal, misalnya “Tote Bag Denim Bekas”" />
@@ -57,7 +80,7 @@ export function StepTitle({ form, ui, setUi, setField }: StepProps) {
 }
 
 /* ---------- Langkah 3: material, kondisi, detail ---------- */
-export function StepMaterial({ form, ui, setForm, setUi, setField, flags }: StepProps & { flags: ClaimFlag[] }) {
+export function StepMaterial({ form, ui, setForm, setUi, setField, flags, safetyList }: StepProps & { flags: ClaimFlag[]; safetyList: string[] }) {
   const e = ui.errors;
   const addTag = (ev: FormEvent) => {
     ev.preventDefault();
@@ -68,10 +91,22 @@ export function StepMaterial({ form, ui, setForm, setUi, setField, flags }: Step
   };
   const genDesc = async () => {
     setUi({ descLoading: true });
-    const d = await listingAssistService.generateDescription(form);
-    setForm({ desc: d });
-    setUi({ descLoading: false });
+    const res = await listingAssistService.generateDescriptionWithMeta(form);
+    setForm({ desc: res.description });
+    setUi((u) => ({
+      descLoading: false,
+      aiMeta: { ...(u.aiMeta || {}), ...res.meta },
+    }));
     toast('Draf deskripsi dibuat — periksa dan sesuaikan', { kind: 'info' });
+  };
+  const suggestKw = async () => {
+    setUi({ kwLoading: true });
+    const res = await listingAssistService.suggestKeywordsWithMeta(form);
+    setForm({ keywords: res.keywords });
+    setUi((u) => ({
+      kwLoading: false,
+      aiMeta: { ...(u.aiMeta || {}), ...res.meta },
+    }));
   };
   const tagSugs = ui.tagSugs.filter((t) => form.tags.indexOf(t) < 0);
   return (
@@ -125,11 +160,18 @@ export function StepMaterial({ form, ui, setForm, setUi, setField, flags }: Step
         <textarea id="sl-desc" className="input" style={{ minHeight: 150 }} value={form.desc} onChange={(ev) => setField('desc', ev.target.value)} placeholder="Tulis sendiri, atau minta AI membuat draf dari data di atas." />
         <span className="help">Draf AI dibuat dari isian di formulir ini. Tetap periksa dan sesuaikan sebelum terbit.</span>
       </div>
-      <ClaimWarnings flags={flags} />
+      <ClaimWarnings flags={flags} safetyWarnings={safetyList} />
+      {ui.aiMeta?.text_provider ? (
+        <p className="fine">
+          Provider AI Listing: <b>{ui.aiMeta.text_provider}</b>
+          {ui.aiMeta.text_model ? ` · ${ui.aiMeta.text_model}` : ''}
+          {ui.aiMeta.crisp_dm_version ? ` · ${ui.aiMeta.crisp_dm_version}` : ''}
+        </p>
+      ) : null}
       <div className="field">
         <div className="row between center wrapf gap-8">
           <span className="lbl">Kata kunci pencarian</span>
-          <button type="button" className="ai-btn" onClick={() => setForm({ keywords: listingAssistService.keywords(form) })}><ChatIc />Sarankan kata kunci</button>
+          <button type="button" className="ai-btn" onClick={() => void suggestKw()} disabled={ui.kwLoading}><ChatIc />{ui.kwLoading ? 'Menyusun kata kunci…' : 'Sarankan kata kunci'}</button>
         </div>
         {form.keywords.length ? (
           <div className="chips">
@@ -163,7 +205,7 @@ export function StepPrice({ form, ui, setUi, setField, refData }: StepProps & { 
           <ErrorText>{e.stock}</ErrorText>
         </div>
       </div>
-      <PriceReference refData={refData} cat={form.cat} />
+      <PriceReference refData={refData} cat={form.cat} statusText={ui.aiMeta?.price_reference_status} />
       <PriceCalculator ui={ui} onChange={(k, v) => setUi({ [k]: v })} onUse={(p) => setField('price', String(p))} />
     </div>
   );

@@ -1,8 +1,8 @@
 import { Icon } from '@/components/ui/Icon';
 import type { PriceReference as Ref } from '@/types/ai';
 
-/** Referensi harga — hanya tampil bila ada ≥3 listing pembanding; selain itu teks jujur. */
-export function PriceReference({ refData, cat }: { refData: Ref; cat: string }) {
+/** Referensi harga — hanya tampil bila ada ≥3 listing pembanding; selain itu teks jujur sesuai Price Comparables Gate. */
+export function PriceReference({ refData, cat, statusText }: { refData: Ref; cat: string; statusText?: string }) {
   if (refData.has) {
     return (
       <div className="ok-box">
@@ -17,7 +17,11 @@ export function PriceReference({ refData, cat }: { refData: Ref; cat: string }) 
   return (
     <div className="notice">
       <Icon name="info" />
-      <span>{cat ? 'Belum ada cukup listing pembanding untuk kategori ' + cat + ', jadi kami tidak menampilkan referensi harga.' : 'Pilih kategori di langkah 2 untuk melihat referensi harga — bila datanya cukup.'}</span>
+      <span>
+        {cat
+          ? `Belum ada cukup listing pembanding untuk kategori ${cat} (${statusText || 'Membutuhkan minimal 3 listing pembanding valid.'}), jadi kami tidak menampilkan referensi harga.`
+          : 'Pilih kategori di langkah 2 untuk melihat referensi harga — bila datanya cukup (minimal 3 listing pembanding valid).'}
+      </span>
     </div>
   );
 }
