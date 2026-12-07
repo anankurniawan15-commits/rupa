@@ -1,0 +1,8 @@
+# Pipeline training/evaluasi CRISP-DM offline (python_ai.crisp_dm_pipeline, python_ai.classifier).
+# Tidak dibutuhkan untuk menjalankan server API. Python >= 3.10.
+python-dotenv>=1.0.0,<2
+pillow>=10.0.0,<13
+numpy>=1.24.0,<3
+scikit-learn>=1.3.0,<2
+torch>=2.1.0,<3
+torchvision>=0.16.0,<1

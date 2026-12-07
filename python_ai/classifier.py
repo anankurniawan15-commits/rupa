@@ -1,4 +1,8 @@
-"""Inference classifier Computer Vision CRISP-DM (EfficientNetV2-S, EfficientNet-B0, ConvNeXt-Tiny, ResNet-50, MobileNetV3)."""
+"""Inference classifier Computer Vision CRISP-DM (EfficientNetV2-S, EfficientNet-B0, ConvNeXt-Tiny, ResNet-50, MobileNetV3).
+
+EKSPERIMEN OFFLINE: modul ini TIDAK diimpor oleh server.py/sortir.py. AI Sortir di server
+memakai Vision LLM (Groq -> Gemini). Butuh requirements-train.txt (torch, torchvision).
+"""
 import json
 from functools import lru_cache
 import torch
@@ -51,7 +55,7 @@ def _create_model(backbone: str, num_classes: int):
 @lru_cache(maxsize=1)
 def load_classifier():
     if not settings.model_path.exists() or not settings.labels_path.exists():
-        raise FileNotFoundError("Classifier CRISP-DM lokal belum dilatih (models/material_classifier.pt tidak ditemukan).")
+        raise FileNotFoundError(f"Classifier CRISP-DM lokal belum dilatih ({settings.model_path} tidak ditemukan).")
 
     labels = json.loads(settings.labels_path.read_text(encoding="utf-8"))
     try:

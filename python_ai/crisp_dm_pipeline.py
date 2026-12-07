@@ -1,13 +1,24 @@
 """
-Pipeline Training & Evaluasi RUPA AI berbasis 6 Fase CRISP-DM:
-  1. Business Understanding  -> Definisi tujuan bisnis, ambang confidence (60%), target Macro-F1 & ECE.
-  2. Data Understanding      -> Audit kelas, gambar rusak/corrupt, rasio ketidakseimbangan, deteksi duplikat (MD5).
-  3. Data Preparation        -> Deduplikasi bebas leakage, Stratified Group Split (70/15/15), class weights, augmentasi.
-  4. Modeling                -> EfficientNet-B0 (weighted CrossEntropy + best validation checkpoint + early stopping) + Temperature Scaling.
-  5. Evaluation              -> Uji penuh di Test Set (Accuracy, Macro-F1, Confusion Matrix, ECE sebelum/sesudah kalibrasi, Selective Accuracy @60%).
-  6. Deployment              -> Ekspor artefak model terkalibrasi + metadata & laporan CRISP-DM ke models/.
+Pipeline Training & Evaluasi OFFLINE RUPA AI berbasis 6 Fase CRISP-DM.
 
-Jalankan dari root proyek:
+Catatan: artefak pipeline ini (classifier CV lokal) TIDAK dipakai oleh server API saat ini;
+AI Sortir di server memakai Vision LLM (Groq -> Gemini). Pipeline ini untuk eksperimen/riset.
+
+  1. Business Understanding  -> Tujuan bisnis, ambang confidence (60%), target Macro-F1 & ECE.
+  2. Data Understanding      -> Audit kelas, gambar rusak/corrupt, rasio ketidakseimbangan, duplikat (MD5).
+  3. Data Preparation        -> Deduplikasi bebas leakage, StratifiedGroupKFold bertingkat
+                                (Train ~64% / Val ~16% / Test ~20%), class weights, augmentasi.
+  4. Modeling                -> Backbone dari VISION_BACKBONE (default EfficientNetV2-S; opsi EfficientNet-B0,
+                                ConvNeXt-Tiny, ResNet-50, MobileNetV3-Large), weighted CrossEntropy,
+                                best validation checkpoint, early stopping, lalu Temperature Scaling.
+  5. Evaluation              -> Test Set terpisah (Accuracy, Macro-F1, Confusion Matrix, ECE sebelum/sesudah
+                                kalibrasi, Selective Accuracy @ ambang confidence).
+  6. Deployment              -> Ekspor artefak model + metadata & laporan CRISP-DM ke python_ai/models/.
+
+Dataset: python_ai/data/materials/<Kelas>/*.jpg (atau env MATERIALS_DIR). Nama folder dipetakan ke
+kategori kanonik API, mis. "Lainnya - Campuran" / "Lainnya_Campuran" -> "Lainnya / Campuran".
+
+Jalankan dari root proyek (butuh requirements-train.txt):
   python -m python_ai.crisp_dm_pipeline
 """
 from __future__ import annotations
@@ -29,6 +40,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision import models, transforms
 
 from python_ai.config import settings
+from python_ai.materials import UNKNOWN, normalize_material_category
 
 VALID_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".jfif"}
 
@@ -39,6 +51,12 @@ def _md5(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _folder_to_label(folder_name: str) -> str:
+    """Petakan nama folder dataset ke kategori kanonik API (folder tidak boleh memuat "/")."""
+    label = normalize_material_category(folder_name)
+    return folder_name if label == UNKNOWN else label
 
 
 # ==========================================================
@@ -71,7 +89,8 @@ def phase_1_business_understanding() -> dict[str, Any]:
 def phase_2_data_understanding(root: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not root.exists():
         raise SystemExit(
-            f"Folder dataset '{root}' belum ditemukan. Siapkan subfolder per kelas material (Tekstil, Plastik, Kertas, Kaca, Logam, Kayu, Karet, Lainnya - Campuran)."
+            f"Folder dataset '{root}' belum ditemukan. Siapkan subfolder per kelas material "
+            "(Tekstil, Plastik, Kertas, Kaca, Logam, Kayu, Karet, Lainnya - Campuran)."
         )
 
     valid_records: list[dict[str, Any]] = []
@@ -80,7 +99,7 @@ def phase_2_data_understanding(root: Path) -> tuple[list[dict[str, Any]], dict[s
     class_counts: Counter[str] = Counter()
 
     for class_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        label = class_dir.name
+        label = _folder_to_label(class_dir.name)
         for file_path in sorted(class_dir.rglob("*")):
             if not file_path.is_file() or file_path.suffix.lower() not in VALID_EXTENSIONS:
                 continue
@@ -98,7 +117,8 @@ def phase_2_data_understanding(root: Path) -> tuple[list[dict[str, Any]], dict[s
             except (UnidentifiedImageError, OSError, ValueError):
                 corrupt_files.append(str(file_path))
 
-    duplicate_hashes = sum(1 for h, classes in hash_to_classes.items() if sum(1 for r in valid_records if r["hash"] == h) > 1)
+    hash_counts = Counter(r["hash"] for r in valid_records)
+    duplicate_hashes = sum(1 for count in hash_counts.values() if count > 1)
     cross_class_duplicates = sum(1 for classes in hash_to_classes.values() if len(classes) > 1)
     counts = list(class_counts.values())
     imbalance_ratio = round(max(counts) / max(1, min(counts)), 2) if counts else 0.0
@@ -177,7 +197,8 @@ def phase_3_data_preparation(records: list[dict[str, Any]], seed: int = 42):
     groups = np.array([r["hash"] for r in clean_records])
     indices = np.arange(len(clean_records))
 
-    # StratifiedGroupKFold 5-fold: ~80% train_val, ~20% test, lalu split train_val menjadi ~70/15/15
+    # StratifiedGroupKFold 5-fold: ~80% train_val / ~20% test, lalu train_val dibagi 5-fold lagi
+    # -> Train ~64% / Val ~16% / Test ~20% dari data unik.
     sgkf_outer = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed)
     train_val_idx, test_idx = next(sgkf_outer.split(indices, y, groups))
 
