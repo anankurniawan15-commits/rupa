@@ -3,15 +3,13 @@
  * CheckoutService — ongkir simulasi, validasi, dan pembuatan pesanan.
  * Terhubung ke Route Handler POST /api/orders (database SQLite).
  */
-import { BANKS, CITIES, TODAY, WALLETS } from '@/lib/data';
+import { BANKS, CITIES, WALLETS } from '@/lib/data';
 import { shipOptions } from '@/lib/shipping';
 import { toast } from '@/lib/store/toast';
 import { dbPatch } from '@/lib/store/db';
+import { useSession } from '@/lib/store/session';
 import { addressSchema, fieldErrors } from '@/lib/validation';
-import { delay } from './util';
 import { cartService, type CartGroup } from './cart.service';
-import { paymentService } from './payment.service';
-import { orderTotal } from './order.service';
 import type { CheckoutForm, Order, PayMethod, ShipOption } from '@/types/order';
 import type { Payment } from '@/types/payment';
 
@@ -58,7 +56,7 @@ export const checkoutService = {
    * Buat satu pesanan per penjual. Non-COD → satu tagihan untuk semua paket.
    * COD → pesanan langsung "Dikemas penjual".
    */
-  async placeOrder(groups: CartGroup[], c: CheckoutForm, buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
+  async placeOrder(groups: CartGroup[], c: CheckoutForm, _buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
     try {
       // Server menghitung ulang harga, ongkir, dan penjual dari DB; pembeli diambil dari sesi.
       const payload = {
@@ -84,32 +82,19 @@ export const checkoutService = {
         }
         return { orders, payment };
       }
-      // Ditolak server karena data (stok habis, produk tidak tersedia, dst.) → tampilkan, jangan buat pesanan lokal.
-      if (res.status === 400 || res.status === 409) {
-        toast(data.error || 'Pesanan belum bisa dibuat. Periksa keranjangmu.', { kind: 'warn' });
-        throw new OrderRejected(data.error || 'order-rejected');
+      // Sesi server habis/tidak ada (mis. akun lama dari sebelum database dipakai) → minta masuk ulang.
+      if (res.status === 401) {
+        useSession.getState().setUser(null);
+        toast('Sesi kamu sudah berakhir. Masuk lagi untuk melanjutkan checkout.', { kind: 'warn', actionLabel: 'Masuk', href: '/masuk?next=%2Fcheckout' });
+        throw new OrderRejected('unauthorized');
       }
+      // Ditolak server (stok habis, produk tidak tersedia, server bermasalah) → tampilkan, jangan buat pesanan palsu di browser.
+      toast(res.status >= 500 ? 'Server sedang bermasalah, pesanan belum dibuat. Coba lagi sebentar lagi.' : data.error || 'Pesanan belum bisa dibuat. Periksa keranjangmu.', { kind: 'warn' });
+      throw new OrderRejected(data.error || 'order-rejected');
     } catch (e) {
       if (e instanceof OrderRejected) throw e;
-      // Fallback lokal jika terjadi gangguan jaringan
+      toast('Tidak bisa terhubung ke server. Periksa koneksi internetmu lalu coba lagi.', { kind: 'warn' });
+      throw new OrderRejected('network');
     }
-
-    await delay(1300);
-    const base = 'UPL-2610-0' + (500 + Math.floor(Math.random() * 400));
-    const cod = c.pay === 'cod';
-    const made: Order[] = groups.map((g, i) => ({
-      id: base + '-' + String.fromCharCode(65 + i), date: TODAY, seller: g.sid, buyer: buyerId,
-      items: g.items.map((it) => ({ id: it.p.id, qty: it.qty })), ship: shipFor(g, c).cost,
-      status: cod ? 'dikemas' : 'menunggu', note: cod ? 'Bayar di tempat (COD): siapkan uang tunai saat kurir tiba.' : '',
-    }));
-    const ids = made.map((o) => o.id);
-    dbPatch((s) => ({ orders: [...made, ...s.orders] }));
-    await cartService.clear();
-    if (cod) {
-      dbPatch(() => ({ lastSuccess: { title: 'Pesanan dibuat', text: 'Bayar tunai ke kurir saat paket tiba. Penjual sudah diberi tahu dan mulai mengemas pesananmu.', orderIds: ids } }));
-      return { orders: made, payment: null };
-    }
-    const payment = await paymentService.createCharge(ids, made.reduce((a, o) => a + orderTotal(o), 0), c.pay as Exclude<PayMethod, 'cod'>, c.bank, c.wallet);
-    return { orders: made, payment };
   },
 };

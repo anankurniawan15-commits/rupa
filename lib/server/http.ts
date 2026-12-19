@@ -77,6 +77,11 @@ const limiters = {
 };
 export type LimiterName = keyof typeof limiters;
 
+/** Lupakan hitungan sebuah kunci, mis. setelah login berhasil. */
+export function resetRateLimit(name: LimiterName, key: string): void {
+  limiters[name].reset(key);
+}
+
 /** null bila boleh lanjut; respons 429 bila melewati batas. */
 export function rateLimit(name: LimiterName, key: string): NextResponse | null {
   const r = limiters[name](key, Date.now());

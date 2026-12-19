@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
-import { authService, EMAIL_TAKEN_MSG, maskEmail, OTP_HINT_CODE } from '@/lib/services/auth.service';
+import { AuthError, authService, EMAIL_TAKEN_MSG, maskEmail, OTP_HINT_CODE, SERVER_MSG } from '@/lib/services/auth.service';
 import { registerSchema, fieldErrors } from '@/lib/validation';
 import { toast } from '@/lib/store/toast';
 import { ErrorText, Input } from '@/components/ui/Field';
@@ -73,7 +73,14 @@ export function RegisterForm() {
     setOtpErr('');
     setLoading(true);
     busyRef.current = true;
-    await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
+    try {
+      await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
+    } catch (err) {
+      setLoading(false);
+      busyRef.current = false;
+      setOtpErr(err instanceof AuthError ? err.message : SERVER_MSG);
+      return;
+    }
     setLoading(false);
     setV((x) => ({ ...x, pass: '', pass2: '' }));
     setStep(3);

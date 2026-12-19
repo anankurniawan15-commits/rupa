@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { accountSelect, toAccount } from '@/lib/server/account';
 import { getDummyHash, serverLoginSchema } from '@/lib/server/auth';
-import { clientIp, fail, handleError, parseBody, rateLimit } from '@/lib/server/http';
+import { clientIp, fail, handleError, parseBody, rateLimit, resetRateLimit } from '@/lib/server/http';
 import { setSessionCookie } from '@/lib/server/session';
 
 const WRONG = 'Email atau kata sandi salah.';
@@ -32,6 +32,9 @@ export async function POST(req: NextRequest) {
     if (user.status === 'diblokir') {
       return fail(403, 'Akun ini dinonaktifkan karena melanggar aturan marketplace. Hubungi tim bantuan Rupa.');
     }
+
+    // Hanya percobaan gagal yang dihitung: login yang berhasil membersihkan hitungan email ini.
+    resetRateLimit('login', `${ip}|${body.email}`);
 
     const { password: _password, ...row } = user;
     const res = NextResponse.json({ ok: true, account: toAccount(row, true) });
