@@ -1,19 +1,63 @@
-# Rupa — frontend
+# Rupa
 
-Marketplace upcycle antarpengguna (C2C) untuk pasar Indonesia. Repo ini berisi **frontend saja**: aplikasi Next.js yang meniru prototipe di `rupa-ui-kit/prototype/index.html` dan siap disambungkan ke backend (Supabase + Groq + payment gateway) di tahap berikutnya.
+Marketplace upcycle antarpengguna (C2C) untuk pasar Indonesia: aplikasi Next.js (frontend + route handler API), database PostgreSQL lewat Prisma, AI Assistant / AI Sortir / asisten listing (Groq + Gemini), dan layanan Python opsional di `python_ai/`.
 
-Semua produk, penjual, ulasan, transaksi, AI, dan pembayaran di sini adalah **data contoh / simulasi**.
+Semua produk, penjual, ulasan, AI, dan pembayaran di sini adalah **data contoh / simulasi** (pembayaran tidak terhubung ke payment gateway sungguhan).
 
 ## Menjalankan
 
-Butuh Node.js 20+ (diuji dengan Node 22).
+Butuh Node.js 20+ (diuji dengan Node 22) dan sebuah database **PostgreSQL** (lihat [Database](#database)).
 
 ```bash
-npm install
+npm install                 # otomatis menjalankan `prisma generate`
+cp .env.example .env.local  # lalu isi DATABASE_URL dan JWT_SECRET
+npx prisma db push          # buat tabel
+npx prisma db seed          # isi data contoh (akun demo, produk, pesanan)
 npm run dev
 ```
 
 Buka http://localhost:3000.
+
+> Prisma CLI membaca `.env`, bukan `.env.local`. Kalau `db push`/`db seed` gagal karena `DATABASE_URL` kosong, jalankan dengan variabel di depannya, mis. PowerShell: `$env:DATABASE_URL="postgresql://..."; npx prisma db push`.
+
+### Database
+
+Pakai PostgreSQL apa saja. Yang paling mudah (gratis):
+
+- **Neon** (neon.tech) atau **Supabase** (supabase.com) → buat project → salin *connection string*.
+- Tanpa internet / tanpa instal Postgres: `npx @electric-sql/pglite-socket --db=./pgdata --port=55432 --max-connections=10` lalu
+  `DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable&connection_limit=1&pgbouncer=true"` (hanya untuk uji lokal).
+
+Kalau memakai URL **pooled** (PgBouncer — mis. Neon "Pooled connection" atau Supabase port 6543), tambahkan `pgbouncer=true` di akhir URL (`...?sslmode=require&pgbouncer=true`). Tanpa itu Prisma bisa gagal dengan galat `prepared statement "s1" already exists`.
+
+## Deploy ke Vercel
+
+Yang jalan di Vercel: seluruh aplikasi Next.js (halaman, API, database lewat Prisma, AI Assistant, AI Sortir, asisten listing). **Layanan Python (`python_ai/`) tidak ikut** — biarkan `PYTHON_AI_URL` kosong; fitur AI tetap jalan karena Next.js memanggil Groq/Gemini langsung.
+
+1. **Database** — buat PostgreSQL di Neon atau Supabase. Simpan dua URL:
+   - *pooled* (untuk Vercel), dengan `?sslmode=require&pgbouncer=true`
+   - *direct* (untuk membuat tabel dari laptop)
+2. **Buat tabel + data contoh** dari laptop (sekali saja), memakai URL *direct*:
+   ```powershell
+   $env:DATABASE_URL="postgresql://...direct..."; npx prisma db push; npx prisma db seed
+   ```
+3. **Import ke Vercel** — vercel.com → *Add New… → Project* → pilih repo GitHub `rupa` → framework terdeteksi otomatis (Next.js). Build command bawaan (`npm run build`) sudah menjalankan `prisma generate`.
+4. **Environment Variables** (Project → Settings → Environment Variables), lalu *Deploy*:
+
+   | Nama | Isi |
+   |---|---|
+   | `DATABASE_URL` | URL *pooled* dari langkah 1 |
+   | `JWT_SECRET` | teks acak ≥ 32 karakter (mis. hasil `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`). **Wajib** — tanpa ini login error di production |
+   | `GROQ_API_KEY` dan/atau `GEMINI_API_KEY` | kunci API untuk fitur AI (boleh banyak kunci, lihat `.env.example`) |
+   | `GROQ_CHAT_MODEL`, `GROQ_VISION_MODEL`, `GEMINI_TEXT_MODEL`, `GEMINI_VISION_MODEL` | opsional — nama model; cek di dashboard Groq/Gemini bahwa model ini memang tersedia |
+   | `PYTHON_AI_URL` | **kosongkan** |
+
+5. Setiap push ke `main` otomatis di-deploy ulang; branch lain mendapat URL *preview*.
+
+Catatan:
+- Tanpa kunci AI, AI Assistant tetap menjawab dengan mesin aturan; AI Sortir meminta pengguna memilih jenis barang.
+- Pembatas jumlah permintaan (rate limit) disimpan di memori tiap instance, jadi di Vercel sifatnya "usaha terbaik", bukan batas ketat.
+- Batas waktu fungsi: `/api/sortir` 30 detik, `/api/listing-assist` 20 detik, `/api/assistant` 15 detik (`maxDuration` di route) — masih di dalam batas paket Hobby.
 
 | Perintah | Fungsi |
 |---|---|
