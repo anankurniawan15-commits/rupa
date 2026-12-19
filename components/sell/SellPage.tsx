@@ -81,7 +81,14 @@ function SellForm({ me }: { me: Account }) {
     setFormState(fresh());
     setUiState(uiInit());
     router.push('/dashboard?tab=listings');
-    toast(wasEdit ? 'Perubahan listing disimpan' : 'Listing terbit di dashboard-mu (prototipe: belum masuk katalog publik)');
+    const verified = me.shop?.status === 'verified';
+    toast(
+      wasEdit
+        ? 'Perubahan listing disimpan'
+        : verified
+          ? 'Listing terbit dan tampil di Jelajahi'
+          : 'Listing tersimpan di dashboard. Tampil di katalog setelah tokomu terverifikasi.',
+    );
   };
   const cancelEdit = () => { setFormState(fresh()); setUiState(uiInit()); router.push('/dashboard'); };
 

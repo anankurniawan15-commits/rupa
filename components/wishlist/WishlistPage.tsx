@@ -3,11 +3,12 @@ import { Guard } from '@/components/auth/Guard';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/Boxes';
 import { ProductCard } from '@/components/product/ProductCard';
-import { getProduct } from '@/lib/services/product.service';
+import { getProduct, useRemoteCatalogVersion } from '@/lib/services/product.service';
 import { cartService, useWishIds } from '@/lib/services/cart.service';
 import type { Product } from '@/types/product';
 
 function WishlistBody() {
+  useRemoteCatalogVersion();
   const ids = useWishIds();
   const list = ids.map((id) => getProduct(id)).filter((p): p is Product => !!p);
   return (

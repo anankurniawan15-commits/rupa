@@ -4,11 +4,12 @@
  * Sekarang membaca lib/data + store mock. TODO(Supabase): ganti isi fungsi dengan
  * supabase.from('products')... tanpa mengubah tanda tangan fungsi.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { CATEGORIES, CONDITIONS, MATERIALS, PRODUCTS, REVIEWS, SELLERS } from '@/lib/data';
 import { HOME } from '@/lib/data/home';
 import { useDb, dbPatch, db } from '@/lib/store/db';
-import type { CategoryKey, ConditionKey, Listing, ListingStatus, MaterialKey, PriceFilter, Product, ProductFilter, SortKey } from '@/types/product';
+import { remoteCatalog, remotePatch, useRemoteCatalog } from '@/lib/store/catalog';
+import type { CategoryKey, ConditionKey, Listing, ListingStatus, MaterialKey, PriceFilter, Product, ProductFilter, Seller, SortKey } from '@/types/product';
 
 export const emptyFilter = (): ProductFilter => ({ q: '', cat: '', mats: [], price: '', conds: [], city: '', r47: false, avail: false, sort: 'rel', seller: '' });
 
@@ -23,7 +24,7 @@ export function filterProducts(all: Product[], ex: ProductFilter): Product[] {
     const toks = q.split(/\s+/).filter(Boolean);
     list = list
       .map((p) => {
-        const hay = (p.title + ' ' + p.kw + ' ' + p.matShort + ' ' + CATEGORIES[p.cat] + ' ' + SELLERS[p.seller].name + ' ' + p.uses.join(' ')).toLowerCase();
+        const hay = (p.title + ' ' + p.kw + ' ' + p.matShort + ' ' + (CATEGORIES[p.cat] || '') + ' ' + getSeller(p.seller).name + ' ' + p.uses.join(' ')).toLowerCase();
         return { p, sc: toks.filter((t) => hay.indexOf(t) >= 0).length };
       })
       .filter((x) => x.sc > 0)
@@ -36,8 +37,8 @@ export function filterProducts(all: Product[], ex: ProductFilter): Product[] {
   if (ex.price === '100-200') list = list.filter((p) => p.price >= 100000 && p.price <= 200000);
   if (ex.price === 'gt200') list = list.filter((p) => p.price > 200000);
   if (ex.conds.length) list = list.filter((p) => ex.conds.indexOf(p.cond) >= 0);
-  if (ex.city) list = list.filter((p) => SELLERS[p.seller].city === ex.city);
-  if (ex.r47) list = list.filter((p) => SELLERS[p.seller].rating >= 4.7);
+  if (ex.city) list = list.filter((p) => getSeller(p.seller).city === ex.city);
+  if (ex.r47) list = list.filter((p) => getSeller(p.seller).rating >= 4.7);
   if (ex.avail) list = list.filter((p) => p.stock > 0);
   if (ex.seller) list = list.filter((p) => p.seller === ex.seller);
   const sorters: Partial<Record<SortKey, (a: Product, b: Product) => number>> = {
@@ -63,7 +64,9 @@ export function filterFromParams(sp: URLSearchParams): ProductFilter {
   f.avail = sp.get('tersedia') === '1';
   const sort = sp.get('urut') || 'rel';
   f.sort = (SORT_OPTIONS.some(([k]) => k === sort) ? sort : 'rel') as SortKey;
-  f.seller = sp.get('penjual') && SELLERS[sp.get('penjual')!] ? sp.get('penjual')! : '';
+  // Penjual katalog DB belum tentu sudah dimuat saat URL dibaca, jadi cukup cek bentuk id-nya.
+  const seller = sp.get('penjual') || '';
+  f.seller = SELLERS[seller] || /^[A-Za-z0-9_-]{1,40}$/.test(seller) ? seller : '';
   return f;
 }
 
@@ -86,51 +89,120 @@ export function filterToParams(f: Partial<ProductFilter>): string {
 /** URL halaman Jelajahi dengan filter. */
 export const exploreHref = (f: Partial<ProductFilter> = {}) => '/jelajahi' + filterToParams(f);
 
-const visible = (hidden: string[]) => PRODUCTS.filter((p) => hidden.indexOf(p.id) < 0);
+/** Id produk contoh statis (halaman detailnya di-prerender). */
+const STATIC_IDS = new Set(PRODUCTS.map((p) => p.id));
+export const isStaticProduct = (id: string) => STATIC_IDS.has(id);
+
+/** Katalog = produk contoh statis lebih dulu, lalu produk DB (listing penjual), tanpa yang diturunkan admin. */
+const visible = (hidden: string[], remote: Product[] = remoteCatalog().products) =>
+  PRODUCTS.concat(remote).filter((p) => hidden.indexOf(p.id) < 0);
+
+/* ---------- produk dari database (listing yang diterbitkan penjual) ---------- */
+
+let loading: Promise<void> | null = null;
+
+/**
+ * Ambil produk DB (GET /api/products) ke cache klien. Sekali per muat halaman; `force` untuk
+ * menyegarkan setelah penjual menerbitkan/menjeda listing.
+ */
+export function loadRemoteCatalog(force = false): Promise<void> {
+  if (loading && !force) return loading;
+  if (!force && remoteCatalog().status === 'ready') return Promise.resolve();
+  remotePatch({ status: 'loading' });
+  const run = (async () => {
+    try {
+      const res = await fetch('/api/products', { cache: 'no-store' });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; products?: Product[]; sellers?: Record<string, Seller> } | null;
+      if (!res.ok || !data?.ok || !Array.isArray(data.products)) throw new Error('catalog');
+      const products = data.products.filter((p) => !STATIC_IDS.has(p.id));
+      remotePatch((s) => ({ products, sellers: { ...s.sellers, ...(data.sellers || {}) }, status: 'ready' }));
+    } catch {
+      remotePatch({ status: 'error' });
+    }
+  })();
+  loading = run;
+  void run.finally(() => {
+    if (loading === run) loading = null;
+  });
+  return run;
+}
+
+/**
+ * Detail satu produk DB (GET /api/products/[id]) — untuk tautan langsung ke /produk/<id> sebelum
+ * katalog termuat, atau produk milik sendiri yang sedang dijeda. 'missing' = server menjawab 404.
+ */
+export async function fetchRemoteProduct(id: string): Promise<'ok' | 'missing' | 'error'> {
+  try {
+    const res = await fetch('/api/products/' + encodeURIComponent(id), { cache: 'no-store' });
+    if (res.status === 404) return 'missing';
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; product?: Product; seller?: Seller | null } | null;
+    if (!res.ok || !data?.ok || !data.product) return 'error';
+    const p = data.product;
+    const seller = data.seller;
+    remotePatch((s) => ({
+      products: [...s.products.filter((x) => x.id !== p.id), p],
+      sellers: seller ? { ...s.sellers, [seller.id]: seller } : s.sellers,
+    }));
+    return 'ok';
+  } catch {
+    return 'error';
+  }
+}
+
+/** Panggil di komponen yang merender lewat getProduct/getSeller supaya ikut render ulang saat produk DB termuat. */
+export function useRemoteCatalogVersion() {
+  const products = useRemoteCatalog((s) => s.products);
+  const sellers = useRemoteCatalog((s) => s.sellers);
+  useEffect(() => {
+    void loadRemoteCatalog();
+  }, []);
+  return [products, sellers] as const;
+}
+
+/** Isian formulir Jual yang ikut dikirim ke server supaya produk katalog lengkap. */
+export type ListingCatalogFields = Partial<{ cat: string; matOrigin: string; cond: string; dims: string; process: string; desc: string; tags: string[]; keywords: string[] }>;
+
+/** Kirim perubahan listing ke server, lalu segarkan katalog (listing langsung tampil/hilang di Jelajahi). */
+function sendListing(url: string, method: 'POST' | 'PATCH', body: Record<string, unknown>) {
+  fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then((res) => (res.ok ? loadRemoteCatalog(true) : undefined))
+    .catch(() => {});
+}
 
 export const productService = {
   async search(filter: ProductFilter): Promise<Product[]> {
     return filterProducts(visible(db().hidden), filter);
   },
   async getDetail(id: string): Promise<Product | null> {
-    return PRODUCTS.find((p) => p.id === id) || null;
+    return getProduct(id) || null;
   },
   /* ---- listing penjual (dashboard) ---- */
-  async create(dto: Omit<Listing, 'id' | 'views' | 'status'>): Promise<Listing> {
+  async create(dto: Omit<Listing, 'id' | 'views' | 'status'>, catalog: ListingCatalogFields = {}): Promise<Listing> {
     const item: Listing = { ...dto, id: 'L' + Date.now(), status: 'aktif', views: 0 };
     dbPatch((s) => ({ listings: [item, ...s.listings] }));
-    // Listing dashboard = tabel Listing (bukan Product). ID dikirim supaya lokal & server sama.
-    fetch('/api/listings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: item.id, title: dto.title, price: dto.price, stock: dto.stock, img: dto.img ?? null, ph: dto.ph ?? null }),
-    }).catch(() => {});
+    // Server menyimpan tabel Listing (dashboard) + Product (katalog publik) dengan ID yang sama.
+    sendListing('/api/listings', 'POST', { id: item.id, title: dto.title, price: dto.price, stock: dto.stock, img: dto.img ?? null, ph: dto.ph ?? null, ...catalog });
     return item;
   },
-  async update(id: string, dto: Partial<Listing>): Promise<void> {
+  async update(id: string, dto: Partial<Listing>, catalog: ListingCatalogFields = {}): Promise<void> {
     dbPatch((s) => ({ listings: s.listings.map((l) => (l.id === id ? { ...l, ...dto, views: l.views } : l)) }));
     const { title, price, stock, status, img, ph } = dto;
-    fetch(`/api/listings/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, price, stock, status, img, ph }),
-    }).catch(() => {});
+    sendListing(`/api/listings/${encodeURIComponent(id)}`, 'PATCH', { title, price, stock, status, img, ph, ...catalog });
   },
   async setStatus(id: string, status: ListingStatus): Promise<void> {
     dbPatch((s) => ({ listings: s.listings.map((l) => (l.id === id ? { ...l, status } : l)) }));
-    fetch(`/api/listings/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    }).catch(() => {});
+    sendListing(`/api/listings/${encodeURIComponent(id)}`, 'PATCH', { status });
   },
 };
 
 /* ---------- selector sinkron untuk render (katalog lokal) ---------- */
-export const getProduct = (id: string) => PRODUCTS.find((p) => p.id === id);
-export const getSeller = (id: string) => SELLERS[id];
-export const allSellers = () => SELLERS;
-export const reviewsFor = (id: string) => REVIEWS[id] || REVIEWS.def;
+export const getProduct = (id: string): Product | undefined => PRODUCTS.find((p) => p.id === id) || remoteCatalog().products.find((p) => p.id === id);
+/** Penjual contoh statis, lalu toko dari database; cadangan netral bila belum termuat. */
+export const getSeller = (id: string): Seller =>
+  SELLERS[id] || remoteCatalog().sellers[id] || { id, name: 'Penjual', city: '', rating: 0, nrev: 0, initials: 'P', resp: '—', accepts: '' };
+export const allSellers = () => ({ ...remoteCatalog().sellers, ...SELLERS });
+/** Ulasan contoh hanya untuk produk contoh; produk dari listing baru belum punya ulasan. */
+export const reviewsFor = (id: string) => REVIEWS[id] || (STATIC_IDS.has(id) ? REVIEWS.def : []);
 /** Distribusi bintang contoh [5,4,3,2,1] dalam persen. */
 export const ratingDistribution = (rating: number) => (rating >= 4.8 ? [84, 11, 3, 1, 1] : rating >= 4.6 ? [70, 20, 6, 2, 2] : [58, 26, 10, 4, 2]);
 export const categoryLabel = (k: CategoryKey) => CATEGORIES[k];
@@ -140,12 +212,13 @@ export const CATEGORY_ENTRIES = Object.entries(CATEGORIES) as [CategoryKey, stri
 export const MATERIAL_ENTRIES = Object.entries(MATERIALS) as [MaterialKey, string][];
 export const CONDITION_ENTRIES = Object.entries(CONDITIONS) as [ConditionKey, string][];
 /** Jumlah produk per material (semua katalog, seperti prototipe). */
-export const materialCount = (m: MaterialKey) => PRODUCTS.filter((p) => p.mats.indexOf(m) >= 0).length;
+export const materialCount = (m: MaterialKey) => visible([]).filter((p) => p.mats.indexOf(m) >= 0).length;
 
 /** Katalog yang terlihat (tanpa listing yang diturunkan admin). Reaktif. */
 export function useCatalog(): Product[] {
   const hidden = useDb((s) => s.hidden);
-  return useMemo(() => visible(hidden), [hidden]);
+  const [remote] = useRemoteCatalogVersion();
+  return useMemo(() => visible(hidden, remote), [hidden, remote]);
 }
 
 export function useIsHidden(id: string) {

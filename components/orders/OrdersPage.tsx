@@ -10,7 +10,7 @@ import { ORDER_TABS, inOrderTab, orderService, orderTotal, useMyOrders } from '@
 import { paymentService } from '@/lib/services/payment.service';
 import { cartService } from '@/lib/services/cart.service';
 import { DISPUTE_REASONS, moderationService } from '@/lib/services/moderation.service';
-import { getProduct, getSeller } from '@/lib/services/product.service';
+import { getProduct, getSeller, useRemoteCatalogVersion } from '@/lib/services/product.service';
 import { toast } from '@/lib/store/toast';
 import { cx } from '@/lib/format';
 import type { Account } from '@/types/user';
@@ -24,6 +24,7 @@ export function OrdersPage() {
 }
 
 function OrdersView({ me }: { me: Account }) {
+  useRemoteCatalogVersion();
   const router = useRouter();
   const orders = useMyOrders();
   const [tab, setTab] = useState<TabKey>('all');

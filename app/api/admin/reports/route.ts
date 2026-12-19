@@ -77,7 +77,10 @@ export async function PATCH(req: NextRequest) {
       } else {
         // Tampilkan lagi hanya bila tidak ada laporan "down" lain untuk produk ini.
         const otherDown = await tx.report.findFirst({ where: { pid: report.pid, status: 'down', id: { not: body.reportId } }, select: { id: true } });
-        if (!otherDown) await tx.product.updateMany({ where: { id: report.pid }, data: { hidden: false } });
+        // Produk dari listing penjual tetap tersembunyi bila listingnya tidak aktif / stok habis.
+        const listing = await tx.listing.findUnique({ where: { id: report.pid }, select: { status: true, stock: true } });
+        const listingOff = !!listing && (listing.status !== 'aktif' || listing.stock <= 0);
+        if (!otherDown && !listingOff) await tx.product.updateMany({ where: { id: report.pid }, data: { hidden: false } });
       }
     });
 

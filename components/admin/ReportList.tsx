@@ -3,12 +3,13 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { ConfirmDialog } from '@/components/ui/Modal';
 import { toast } from '@/lib/store/toast';
-import { getProduct } from '@/lib/services/product.service';
+import { getProduct, useRemoteCatalogVersion } from '@/lib/services/product.service';
 import { REPORT_STATUS, moderationService } from '@/lib/services/moderation.service';
 import type { Report } from '@/types/social';
 import { AdminEmpty } from './AdminParts';
 
 export function ReportList({ reports }: { reports: Report[] }) {
+  useRemoteCatalogVersion();
   const [down, setDown] = useState<Report | null>(null);
   const titleOf = (pid: string) => getProduct(pid)?.title || pid;
   return (

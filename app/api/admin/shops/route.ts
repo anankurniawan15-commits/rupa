@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { shopSelect, toShop } from '@/lib/server/account';
 import { fail, handleError, parseBody } from '@/lib/server/http';
+import { syncListingProduct } from '@/lib/server/listing-product';
 import { requireAdmin } from '@/lib/server/session';
 
 export async function GET(req: NextRequest) {
@@ -41,10 +42,16 @@ export async function PATCH(req: NextRequest) {
     const shop = await prisma.sellerProfile.findUnique({ where: { userId: body.userId }, select: { id: true } });
     if (!shop) return fail(404, 'Toko tidak ditemukan');
 
-    const updated = await prisma.sellerProfile.update({
-      where: { userId: body.userId },
-      data: { status: body.approved ? 'verified' : 'rejected', note: body.approved ? '' : body.reason.trim() },
-      select: shopSelect,
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.sellerProfile.update({
+        where: { userId: body.userId },
+        data: { status: body.approved ? 'verified' : 'rejected', note: body.approved ? '' : body.reason.trim() },
+        select: shopSelect,
+      });
+      // Listing toko ini tampil/tersembunyi di katalog mengikuti status verifikasi.
+      const listings = await tx.listing.findMany({ where: { ownerId: body.userId } });
+      for (const l of listings) await syncListingProduct(tx, l, {}, false);
+      return row;
     });
     return NextResponse.json({ ok: true, shop: toShop(updated, false) });
   } catch (error) {

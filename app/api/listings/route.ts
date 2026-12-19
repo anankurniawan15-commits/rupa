@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { fail, handleError, parseBody } from '@/lib/server/http';
 import { listingId as newListingId } from '@/lib/server/ids';
 import { LISTING_ID_RE, listingFields, toListing } from '@/lib/server/listing';
+import { catalogFields, syncListingProduct } from '@/lib/server/listing-product';
 import { safeImg } from '@/lib/server/product';
 import { requireUser } from '@/lib/server/session';
 
@@ -23,9 +24,10 @@ const createSchema = z.object({
   /** ID yang dibuat klien ("L" + angka) supaya store lokal & server memakai ID yang sama. */
   id: z.string().regex(LISTING_ID_RE, 'ID listing tidak valid.').optional(),
   ...listingFields,
+  ...catalogFields,
 });
 
-/** Listing baru (status "aktif") untuk penjual yang punya toko. */
+/** Listing baru (status "aktif") untuk penjual yang punya toko; tampil di katalog bila toko terverifikasi. */
 export async function POST(req: NextRequest) {
   const session = await requireUser(req);
   if (session instanceof NextResponse) return session;
@@ -40,8 +42,14 @@ export async function POST(req: NextRequest) {
     const taken = await prisma.listing.findUnique({ where: { id }, select: { id: true } });
     if (taken) return fail(409, 'ID listing sudah dipakai.');
 
-    const row = await prisma.listing.create({
-      data: { id, ownerId: session.uid, title: body.title, price: body.price, stock: body.stock, status: 'aktif', img: safeImg(body.img), ph: body.ph ?? null },
+    const { title, price, stock, img, ph, id: _id, ...form } = body;
+    // Listing dashboard + produk katalog publik (id sama) dalam satu transaksi.
+    const row = await prisma.$transaction(async (tx) => {
+      const created = await tx.listing.create({
+        data: { id, ownerId: session.uid, title, price, stock, status: 'aktif', img: safeImg(img), ph: ph ?? null },
+      });
+      await syncListingProduct(tx, created, form, true);
+      return created;
     });
     return NextResponse.json({ ok: true, listing: toListing(row) });
   } catch (error) {

@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/ui/Boxes';
 import { MobilePayBar } from '@/components/checkout/MobilePayBar';
 import { payLabelOf, paymentService, usePayment } from '@/lib/services/payment.service';
 import { orderTotal, useOrdersByIds } from '@/lib/services/order.service';
-import { getSeller } from '@/lib/services/product.service';
+import { getSeller, useRemoteCatalogVersion } from '@/lib/services/product.service';
 import { hms, rp } from '@/lib/format';
 import type { Payment } from '@/types/payment';
 import { useNow } from './useNow';
@@ -59,6 +59,7 @@ function PaymentView({ id }: { id: string }) {
 
 
 function Bill({ p, onLeave }: { p: Payment; onLeave: () => void }) {
+  useRemoteCatalogVersion();
   const router = useRouter();
   const now = useNow();
   const orders = useOrdersByIds(p.orderIds);

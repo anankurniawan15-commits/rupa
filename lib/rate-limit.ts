@@ -24,7 +24,7 @@ export function createRateLimiter(limit: number, windowMs: number) {
       hits.delete(k);
     }
   };
-  return function take(key: string, now: number): RateResult {
+  function take(key: string, now: number): RateResult {
     let w = hits.get(key);
     if (!w || now - w.start >= windowMs) {
       hits.delete(key);
@@ -35,5 +35,10 @@ export function createRateLimiter(limit: number, windowMs: number) {
     w.count += 1;
     if (w.count <= limit) return { ok: true, retryAfterSec: 0 };
     return { ok: false, retryAfterSec: Math.max(1, Math.ceil((w.start + windowMs - now) / 1000)) };
+  }
+  /** Hapus hitungan sebuah kunci (mis. setelah login berhasil, supaya hanya percobaan gagal yang dihitung). */
+  take.reset = (key: string) => {
+    hits.delete(key);
   };
+  return take;
 }

@@ -8,7 +8,7 @@ import { useCart } from '@/lib/store/cart';
 import { useWishlist } from '@/lib/store/wishlist';
 import { toast } from '@/lib/store/toast';
 import { currentUser } from './auth.service';
-import { getProduct, getSeller } from './product.service';
+import { getProduct, getSeller, useRemoteCatalogVersion } from './product.service';
 import type { CartItem } from '@/types/order';
 import type { Product, Seller } from '@/types/product';
 
@@ -88,7 +88,10 @@ export function useCartCount() {
 }
 export function useCartGroups(): CartGroup[] {
   const list = useCart((s) => s.items);
-  return useMemo(() => groupBySeller(list), [list]);
+  // Produk dari listing penjual (database) dimuat setelah halaman terbuka; hitung ulang saat tiba.
+  const [remote, sellers] = useRemoteCatalogVersion();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- remote/sellers dibaca groupBySeller lewat getProduct/getSeller
+  return useMemo(() => groupBySeller(list), [list, remote, sellers]);
 }
 
 /* ---------- wishlist ---------- */

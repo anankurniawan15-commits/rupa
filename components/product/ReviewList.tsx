@@ -7,7 +7,8 @@ import type { Product } from '@/types/product';
 
 /** Ulasan pembeli: rata-rata, distribusi bintang (`.bars`), daftar ulasan terverifikasi. */
 export function ReviewList({ p }: { p: Product }) {
-  const dist = ratingDistribution(p.rating);
+  // Produk baru tanpa ulasan: distribusi kosong, bukan angka contoh.
+  const dist = p.nrev > 0 ? ratingDistribution(p.rating) : [0, 0, 0, 0, 0];
   const reviews = reviewsFor(p.id);
   return (
     <section className="pd-story" id="ulasan" aria-labelledby="pd-ulasan">
@@ -23,6 +24,7 @@ export function ReviewList({ p }: { p: Product }) {
           </div>
         </div>
         <div>
+          {reviews.length === 0 ? <p className="muted">Belum ada ulasan untuk produk ini.</p> : null}
           {reviews.map((r, i) => (
             <article key={i} className="rev">
               <div className="row gap-12 center wrapf"><b>{r.n}</b><Stars n={r.s} /><span className="fine">{r.d}</span></div>

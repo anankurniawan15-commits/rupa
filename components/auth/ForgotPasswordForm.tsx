@@ -80,7 +80,6 @@ export function ForgotPasswordForm() {
   async function submitPass(e: FormEvent) {
     e.preventDefault();
     const er = fieldErrors(resetPasswordSchema.safeParse({ pass, pass2 }));
-    if (!er.pass && authService.isSamePassword(email, pass)) er.pass = 'Kata sandi baru harus berbeda dari kata sandi lama.';
     if (Object.keys(er).length) { setErrors(er); focusFirst('fp', er, ['pass', 'pass2']); return; }
     setErrors({});
     setLoading(true);

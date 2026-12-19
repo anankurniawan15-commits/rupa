@@ -96,6 +96,8 @@ export async function POST(req: NextRequest) {
             data: { stock: { decrement: it.qty }, sold: { increment: it.qty } },
           });
           if (dec.count === 0) throw new ApiError(409, `Stok untuk produk ${product.title} tidak mencukupi.`);
+          // Produk dari listing penjual: stok di dashboard ikut berkurang.
+          await tx.listing.updateMany({ where: { id: product.id, stock: { gte: it.qty } }, data: { stock: { decrement: it.qty } } });
           subtotal += product.price * it.qty;
           lines.push({ productId: product.id, qty: it.qty, price: product.price, title: product.title });
         }

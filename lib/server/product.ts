@@ -1,6 +1,6 @@
 import 'server-only';
 import type { Product as ProductRow } from '@prisma/client';
-import type { CategoryKey, ConditionKey, MaterialKey, PlaceholderKind, Product } from '@/types/product';
+import type { CategoryKey, ConditionKey, MaterialKey, PlaceholderKind, Product, Seller } from '@/types/product';
 
 function jsonArray<T = string>(s: string | null | undefined): T[] {
   if (!s) return [];
@@ -59,4 +59,12 @@ export function initialsOf(name: string): string {
   const w = name.trim().split(/\s+/).filter(Boolean);
   if (!w.length) return '??';
   return (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : w[0][1] || '')).toUpperCase();
+}
+
+/** Kolom SellerProfile yang dibutuhkan tampilan katalog. */
+export const sellerSelect = { userId: true, name: true, city: true, rating: true, nrev: true, resp: true, accepts: true } as const;
+
+/** SellerProfile → tipe publik Seller (id = id akun penjual = Product.seller). */
+export function formatSeller(s: { userId: string; name: string; city: string; rating: number; nrev: number; resp: string; accepts: string }): Seller {
+  return { id: s.userId, name: s.name, city: s.city, rating: s.rating, nrev: s.nrev, initials: initialsOf(s.name), resp: s.resp, accepts: s.accepts };
 }

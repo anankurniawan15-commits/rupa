@@ -132,14 +132,27 @@ export const listingAssistService = {
     return [1, 2, 3, 4, 5].filter((n) => Object.keys(stepErrors(n, form)).length);
   },
 
-  /** Terbitkan / simpan perubahan. Prototipe: listing masuk dashboard, belum katalog publik. */
+  /**
+   * Terbitkan / simpan perubahan: listing masuk dashboard dan (bila toko terverifikasi) katalog publik.
+   * Isian formulir ikut dikirim supaya detail produk di katalog lengkap (kategori, material, proses, …).
+   */
   async publish(form: ListingDraft, ownerId: string): Promise<Listing> {
     const base = { title: form.title.trim(), price: num(form.price), stock: num(form.stock), owner: ownerId, img: form.photos[0]?.url || null, ph: form.photos[0] ? null : ('textile' as const) };
+    const catalog = {
+      cat: form.cat,
+      matOrigin: form.matOrigin.trim(),
+      cond: form.cond,
+      dims: form.dims.trim(),
+      process: form.process.trim(),
+      desc: form.desc.trim(),
+      tags: form.tags.slice(0, 20),
+      keywords: form.keywords.slice(0, 20),
+    };
     if (form.editId) {
-      await productService.update(form.editId, { ...base, status: 'aktif' });
+      await productService.update(form.editId, { ...base, status: 'aktif' }, catalog);
       return { ...base, id: form.editId, status: 'aktif', views: 0 };
     }
-    return productService.create(base);
+    return productService.create(base, catalog);
   },
 
   /** Isi draf dari hasil AI Sortir atau dari listing yang diedit, lalu buka /jual. */

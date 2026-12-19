@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/Button';
 import { StatusPill } from '@/components/ui/Chip';
 import { ItemThumb } from '@/components/checkout/ItemThumb';
 import { orderStatusLabel, orderTotal, timelineIndex } from '@/lib/services/order.service';
-import { getProduct, getSeller } from '@/lib/services/product.service';
+import { getProduct, getSeller, useRemoteCatalogVersion } from '@/lib/services/product.service';
 import { rp } from '@/lib/format';
 import type { Order } from '@/types/order';
 import { OrderTimeline } from './OrderTimeline';
@@ -12,6 +12,7 @@ export type OrderAction = 'chat' | 'dispute' | 'cancel' | 'pay' | 'receive' | 'r
 
 /** Kartu pesanan (`.ord`) dengan aksi sesuai status. */
 export function OrderCard({ o, showTl, onToggleTl, onAction }: { o: Order; showTl: boolean; onToggleTl: () => void; onAction: (a: OrderAction) => void }) {
+  useRemoteCatalogVersion();
   const s = getSeller(o.seller);
   const idx = timelineIndex(o.status);
   const hasTl = idx !== undefined;
