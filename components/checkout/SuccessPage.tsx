@@ -4,13 +4,14 @@ import { ButtonLink } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { StatusPill } from '@/components/ui/Chip';
 import { orderStatusLabel, useLastSuccess, useOrdersByIds } from '@/lib/services/order.service';
-import { getSeller } from '@/lib/services/product.service';
+import { getSeller, useRemoteCatalogVersion } from '@/lib/services/product.service';
 
 export function SuccessPage() {
   return <Guard need="user">{() => <SuccessView />}</Guard>;
 }
 
 function SuccessView() {
+  useRemoteCatalogVersion();
   const last = useLastSuccess();
   const orders = useOrdersByIds(last.orderIds);
   return (

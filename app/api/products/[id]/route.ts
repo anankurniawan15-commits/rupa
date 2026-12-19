@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { fail, handleError, parseBody } from '@/lib/server/http';
-import { formatProduct, initialsOf } from '@/lib/server/product';
+import { formatProduct, formatSeller, sellerSelect } from '@/lib/server/product';
 import { getSession, requireUser } from '@/lib/server/session';
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -17,17 +17,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       if (!s || (s.role !== 'admin' && s.uid !== p.sellerId)) return fail(404, 'Produk tidak ditemukan');
     }
 
-    const seller = await prisma.sellerProfile.findUnique({
-      where: { userId: p.sellerId },
-      select: { userId: true, name: true, city: true, rating: true, nrev: true, resp: true, accepts: true },
-    });
+    const seller = await prisma.sellerProfile.findUnique({ where: { userId: p.sellerId }, select: sellerSelect });
 
     return NextResponse.json({
       ok: true,
       product: formatProduct(p),
-      seller: seller
-        ? { id: seller.userId, name: seller.name, city: seller.city, rating: seller.rating, nrev: seller.nrev, initials: initialsOf(seller.name), resp: seller.resp, accepts: seller.accepts }
-        : null,
+      seller: seller ? formatSeller(seller) : null,
       reviews: p.reviews.map((r) => ({ n: r.authorName, d: r.date, s: r.rating, t: r.text })),
     });
   } catch (error) {

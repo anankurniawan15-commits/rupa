@@ -57,5 +57,6 @@ export function formatPayment(p: { id: string; amount: number; method: string; b
 export async function restoreStock(tx: Tx, items: { productId: string; qty: number }[]): Promise<void> {
   for (const it of items) {
     await tx.product.update({ where: { id: it.productId }, data: { stock: { increment: it.qty }, sold: { decrement: it.qty } } });
+    await tx.listing.updateMany({ where: { id: it.productId }, data: { stock: { increment: it.qty } } });
   }
 }

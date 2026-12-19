@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { CATEGORIES, CONDITIONS, MATERIALS } from '@/lib/data';
 import { fail, handleError, parseBody } from '@/lib/server/http';
 import { listingId as newListingId } from '@/lib/server/ids';
-import { formatProduct, safeImg } from '@/lib/server/product';
+import { formatProduct, formatSeller, safeImg, sellerSelect } from '@/lib/server/product';
 import { getSession, requireUser } from '@/lib/server/session';
 import type { CategoryKey, ConditionKey, MaterialKey } from '@/types/product';
 
@@ -73,7 +73,14 @@ export async function GET(req: NextRequest) {
         .map((x) => x.p);
     }
 
-    return NextResponse.json({ ok: true, products });
+    // Info toko penjual (nama, kota, rating, inisial) untuk kartu produk di klien.
+    const profiles = await prisma.sellerProfile.findMany({
+      where: { userId: { in: [...new Set(products.map((p) => p.seller))] } },
+      select: sellerSelect,
+    });
+    const sellers = Object.fromEntries(profiles.map((s) => [s.userId, formatSeller(s)]));
+
+    return NextResponse.json({ ok: true, products, sellers });
   } catch (error) {
     return handleError('products:get', error, 'Gagal mengambil katalog produk');
   }
