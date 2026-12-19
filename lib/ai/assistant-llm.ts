@@ -14,15 +14,16 @@ import {
   noMatchReply, priceReason, productsReply, respond, ruleReasons, searchCatalog, searchOptions, TYPERX,
   type EngineInput, type ShopCriteria, type ShopFlags,
 } from './assistant-engine';
+import { extractJsonObject } from './json';
 import { CONSULT_PROMPT, EXPLAIN_PROMPT, INTENT_PROMPT, OFFTOPIC_REPLY } from './assistant-prompts';
 import {
-  ensureSafety, ExplainSchema, GuideSchema, IntentSchema, parseJson, sanitizeExplain, sanitizeGuide,
+  ensureSafety, ExplainSchema, GuideSchema, IntentSchema, sanitizeExplain, sanitizeGuide,
   type AssistantRequest, type HistoryItem, type Intent,
 } from './assistant-schema';
 import type { AiMessage, AssistantReply, ChatMode } from '@/types/ai';
 import type { MaterialKey, Product } from '@/types/product';
 
-/** groq.chat di server; palsu di uji. */
+/** rotatedTextChat (Groq/Gemini) di server; palsu di uji. */
 export type ChatFn = (messages: GroqMessage[], opts: ChatOptions) => Promise<string>;
 
 export interface AssistantDeps {
@@ -35,7 +36,7 @@ export type LlmTask = 'intent' | 'explain' | 'consult';
 /** Penyebab hasil LLM tidak dipakai — aman dicatat di log (tanpa isi pesan atau respons). */
 export type FailReason =
   | 'no_time' | 'invalid_json' | 'invalid_schema' | 'empty_guide'
-  | 'timeout' | 'network' | 'format' | 'config' | `http_${number}` | 'unexpected';
+  | 'timeout' | 'network' | 'format' | 'config' | 'budget' | `http_${number}` | 'unexpected';
 type LlmResult<T> = { ok: true; data: T } | { ok: false; reason: FailReason };
 
 /**
@@ -65,18 +66,23 @@ const asData = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 const historyBlock = (history: HistoryItem[]) =>
   history.length ? '<riwayat>' + asData(history.map((h) => ({ peran: h.role === 'user' ? 'pengguna' : 'asisten', teks: h.text }))) + '</riwayat>\n' : '';
 
+/** Galat klien LLM (Groq atau Gemini), diperiksa secara struktural supaya modul ini tidak mengimpor klien server. */
+const isProviderError = (e: unknown): e is Error & { kind?: unknown; status?: unknown } =>
+  e instanceof Error && (e.name === 'GroqError' || e.name === 'GeminiClientError');
+
 /**
- * Key Groq ditolak (401/403) = salah konfigurasi. Tidak di-fallback diam-diam supaya terlihat
+ * Key Groq/Gemini ditolak (401/403) = salah konfigurasi. Tidak di-fallback diam-diam supaya terlihat
  * sebagai pesan galat; galat lain (timeout, 429/5xx, JSON rusak) jatuh ke mesin aturan.
  */
-export const isAuthError = (e: unknown) =>
-  e instanceof Error && e.name === 'GroqError' && 'status' in e && (e.status === 401 || e.status === 403);
+export const isAuthError = (e: unknown) => isProviderError(e) && (e.status === 401 || e.status === 403);
 
-/** GroqError → alasan singkat (jenis + status HTTP saja); galat lain tidak dicatat isinya. */
+/** Galat Groq/Gemini → alasan singkat (jenis + status HTTP saja); galat lain tidak dicatat isinya. */
 export function groqReason(e: unknown): FailReason {
-  if (!(e instanceof Error) || e.name !== 'GroqError' || !('kind' in e)) return 'unexpected';
-  if (e.kind === 'http' && 'status' in e && typeof e.status === 'number') return `http_${e.status}`;
-  return e.kind === 'timeout' || e.kind === 'network' || e.kind === 'format' || e.kind === 'config' ? e.kind : 'unexpected';
+  if (!isProviderError(e)) return 'unexpected';
+  if (e.kind === 'http' && typeof e.status === 'number') return `http_${e.status}`;
+  return e.kind === 'timeout' || e.kind === 'network' || e.kind === 'format' || e.kind === 'config' || e.kind === 'budget'
+    ? e.kind
+    : 'unexpected';
 }
 
 /** Panggil LLM lalu validasi JSON-nya. Gagal → alasan (timeout, JSON rusak, …), bukan exception. */
@@ -85,7 +91,7 @@ async function callJson<T>(deps: AssistantDeps, system: string, user: string, op
   if (budget < MIN_CALL_BUDGET_MS) return { ok: false, reason: 'no_time' };
   try {
     const messages: GroqMessage[] = [{ role: 'system', content: system }, { role: 'user', content: user }];
-    const json = parseJson(await deps.chat(messages, { ...opts, timeoutMs: budget }));
+    const json = extractJsonObject(await deps.chat(messages, { ...opts, timeoutMs: budget }));
     if (json === undefined) return { ok: false, reason: 'invalid_json' };
     const parsed = schema.safeParse(json);
     return parsed.success ? { ok: true, data: parsed.data } : { ok: false, reason: 'invalid_schema' };

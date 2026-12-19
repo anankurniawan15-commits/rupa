@@ -1,0 +1,8 @@
+# Runtime server API (python_ai.server). Python >= 3.10.
+fastapi>=0.115.0,<1
+uvicorn>=0.30.0,<1
+pydantic>=2.7.0,<3
+pillow>=10.0.0,<13
+groq>=0.9.0,<1
+google-genai>=1.0.0,<2
+python-dotenv>=1.0.0,<2

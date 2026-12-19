@@ -67,6 +67,12 @@ export const paymentService = {
 
   /** Kontrol simulasi: pembayaran berhasil → pesanan "Dikemas penjual". */
   async simulatePaid(id: string): Promise<void> {
+    fetch(`/api/payments/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'paid' }),
+    }).catch(() => {});
+
     const p = db().payments.find((x) => x.id === id);
     if (!p) return;
     dbPatch((s) => ({
@@ -82,6 +88,12 @@ export const paymentService = {
 
   /** Kedaluwarsa → pesanan dibatalkan otomatis. */
   async expire(id: string): Promise<void> {
+    fetch(`/api/payments/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'expired' }),
+    }).catch(() => {});
+
     const p = db().payments.find((x) => x.id === id);
     if (!p || p.status !== 'pending') return;
     dbPatch((s) => ({

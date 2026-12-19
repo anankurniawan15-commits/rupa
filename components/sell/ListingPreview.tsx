@@ -7,7 +7,7 @@ import type { ListingDraft } from '@/types/product';
 import { ClaimSummary } from './ClaimWarnings';
 
 /** Langkah 6 — pratinjau kartu, ringkasan, dan checklist sebelum terbit. */
-export function ListingPreview({ form, missing, flagCount, shopName }: { form: ListingDraft; missing: number[]; flagCount: number; shopName: string }) {
+export function ListingPreview({ form, missing, flagCount, safetyCount = 0, shopName }: { form: ListingDraft; missing: number[]; flagCount: number; safetyCount?: number; shopName: string }) {
   const cover = form.photos[0]?.url;
   const condSel = SELL_CONDS.find((x) => x[0] === form.cond);
   const shipSel = SELL_SHIPS.filter((x) => form.ships[x[0] as keyof ListingDraft['ships']]).map((x) => x[1]);
@@ -65,7 +65,7 @@ export function ListingPreview({ form, missing, flagCount, shopName }: { form: L
               ))}
             </ul>
           </div>
-          <ClaimSummary count={flagCount} />
+          <ClaimSummary count={flagCount} safetyCount={safetyCount} />
         </div>
       </div>
     </div>

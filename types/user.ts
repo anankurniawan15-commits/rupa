@@ -1,3 +1,5 @@
+import type { SortirScenario } from './ai';
+
 export type Role = 'user' | 'admin';
 export type AccountStatus = 'aktif' | 'diblokir';
 export type ShopStatus = 'pending' | 'verified' | 'rejected';
@@ -44,6 +46,7 @@ export interface SavedAnalysis {
   title: string;
   date: string;
   scen: string;
+  customScenario?: SortirScenario;
 }
 
 export interface BuyerProfile {

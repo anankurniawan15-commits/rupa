@@ -84,8 +84,9 @@ export function ForgotPasswordForm() {
     if (Object.keys(er).length) { setErrors(er); focusFirst('fp', er, ['pass', 'pass2']); return; }
     setErrors({});
     setLoading(true);
-    await authService.resetPassword(email.trim(), pass);
+    const r = await authService.resetPassword(email.trim(), otp, pass);
     setLoading(false);
+    if (!r.ok) { setErrors({ pass: r.error }); focusId('fp-pass'); return; }
     setPass('');
     setPass2('');
     setStep(4);

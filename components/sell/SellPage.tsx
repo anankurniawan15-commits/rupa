@@ -17,7 +17,7 @@ import { StepMaterial, StepPrice, StepShipping, StepTitle } from './SellSteps';
 import { ListingPreview } from './ListingPreview';
 import type { SellUi, SetForm, SetUi, StepProps } from './types';
 
-const uiInit = (): SellUi => ({ step: 1, titleSugs: [], titleLoading: false, recCat: '', tagSugs: [], tagInput: '', descLoading: false, calcMat: '', calcHours: '', calcRate: CALC_RATE_DEFAULT, errors: {} });
+const uiInit = (): SellUi => ({ step: 1, titlePrimary: '', titleSugs: [], titleLoading: false, recCat: '', tagSugs: [], tagInput: '', descLoading: false, kwLoading: false, aiMeta: null, calcMat: '', calcHours: '', calcRate: CALC_RATE_DEFAULT, errors: {} });
 const toTop = () => { try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch { /* noop */ } };
 
 export function SellPage() {
@@ -50,7 +50,9 @@ function SellForm({ me }: { me: Account }) {
     setUiState((u) => (u.errors[k as string] ? { ...u, errors: { ...u.errors, [k]: '' } } : u));
   };
 
-  const flags = useMemo(() => listingAssistService.checkClaims([form.title, form.draft, form.desc, form.process].join(' ')), [form.title, form.draft, form.desc, form.process]);
+  const combinedGateText = [form.title, form.draft, form.desc, form.process, form.matOrigin].join(' ');
+  const flags = useMemo(() => listingAssistService.checkClaims(combinedGateText), [combinedGateText]);
+  const safetyList = useMemo(() => listingAssistService.checkSafety(combinedGateText), [combinedGateText]);
   const missing = listingAssistService.missingSteps(form);
   const refData = useMemo(() => listingAssistService.priceReference(form.cat), [form.cat]);
   const step = ui.step;
@@ -101,10 +103,10 @@ function SellForm({ me }: { me: Account }) {
         <div className="sell-form">
           {step === 1 ? <PhotoUploader {...props} /> : null}
           {step === 2 ? <StepTitle {...props} /> : null}
-          {step === 3 ? <StepMaterial {...props} flags={flags} /> : null}
+          {step === 3 ? <StepMaterial {...props} flags={flags} safetyList={safetyList} /> : null}
           {step === 4 ? <StepPrice {...props} refData={refData} /> : null}
           {step === 5 ? <StepShipping {...props} /> : null}
-          {step === 6 ? <ListingPreview form={form} missing={missing} flagCount={flags.length} shopName={me.shop?.name || ''} /> : null}
+          {step === 6 ? <ListingPreview form={form} missing={missing} flagCount={flags.length} safetyCount={safetyList.length} shopName={me.shop?.name || ''} /> : null}
           <div className="so-nav" style={{ marginTop: 8 }}>
             <button type="button" className="btn btn-secondary" onClick={back} disabled={step === 1}>Kembali</button>
             {step < 6 ? (

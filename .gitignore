@@ -43,3 +43,11 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /qa/output
+
+# python (python_ai/)
+__pycache__/
+*.pyc
+.venv/
+venv/
+python_ai/models/
+python_ai/data/

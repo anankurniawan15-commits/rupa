@@ -1,12 +1,12 @@
 'use client';
 import { sortirService } from '@/lib/services/sortir.service';
-import type { ActionKey, ScenarioKey } from '@/types/ai';
+import type { ActionKey, SortirScenario } from '@/types/ai';
 
 /** Langkah 3 — lima aksi; yang disarankan di urutan pertama. */
-export function ActionPicker({ scen, action, onPick }: { scen: ScenarioKey; action: ActionKey | null; onPick: (k: ActionKey) => void }) {
+export function ActionPicker({ scenario, action, onPick }: { scenario: SortirScenario; action: ActionKey | null; onPick: (k: ActionKey) => void }) {
   return (
     <div className="act-grid" role="group" aria-label="Pilihan langkah">
-      {sortirService.recommendActions(scen).map((a) => {
+      {sortirService.recommendActionsFor(scenario).map((a) => {
         const on = action === a.key;
         return (
           <button key={a.key} type="button" className={on ? 'act is-on' : 'act'} onClick={() => onPick(a.key)} aria-pressed={on}>
